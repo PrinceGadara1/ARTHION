@@ -293,3 +293,72 @@ NLP_DEVICE = os.getenv("NLP_DEVICE", "auto")
 SENTIMENT_HALF_LIFE_HOURS = float(os.getenv("SENTIMENT_HALF_LIFE_HOURS", "6"))
 SENTIMENT_LOOKBACK_HOURS = int(os.getenv("SENTIMENT_LOOKBACK_HOURS", "48"))
 SENTIMENT_AS_OF_TIME = os.getenv("SENTIMENT_AS_OF_TIME", "15:30")
+
+# ---------------------------------------------------------------------------
+# Step 2.2 — Time-series modelling
+# ---------------------------------------------------------------------------
+FORECAST_HORIZON_DAYS = int(os.getenv("FORECAST_HORIZON_DAYS", "1"))
+WF_RETRAIN_EVERY_DAYS = int(os.getenv("WF_RETRAIN_EVERY_DAYS", "60"))
+WF_TRAIN_WINDOW_DAYS  = int(os.getenv("WF_TRAIN_WINDOW_DAYS", "1000"))  # rolling, trading days
+WF_GAP_DAYS           = int(os.getenv("WF_GAP_DAYS", "1"))
+WF_TEST_START         = os.getenv("WF_TEST_START", "2022-01-01")
+WF_TEST_END           = os.getenv("WF_TEST_END", "2024-12-31")
+HOLDOUT_START         = os.getenv("HOLDOUT_START", "2025-01-01")
+SEQ_LEN               = int(os.getenv("SEQ_LEN", "30"))
+COST_BPS_PER_SIDE     = float(os.getenv("COST_BPS_PER_SIDE", "10.0"))  # assumption to revisit
+RANDOM_SEED           = int(os.getenv("RANDOM_SEED", "42"))
+BACKFILL_PERIOD       = os.getenv("BACKFILL_PERIOD", "10y")
+NIFTY_INDEX_TICKER    = os.getenv("NIFTY_INDEX_TICKER", "^NSEI")
+
+NIFTY_50_SECTORS: dict[str, str] = {
+    "ADANIENT":   "Metals & Mining",
+    "ADANIPORTS": "Infrastructure",
+    "APOLLOHOSP": "Healthcare",
+    "ASIANPAINT": "Consumer Durables",
+    "AXISBANK":   "Financial Services",
+    "BAJAJ-AUTO": "Automobile",
+    "BAJFINANCE": "Financial Services",
+    "BAJAJFINSV": "Financial Services",
+    "BPCL":       "Energy",
+    "BHARTIARTL": "Telecom",
+    "BRITANNIA":  "FMCG",
+    "CIPLA":      "Healthcare",
+    "COALINDIA":  "Energy",
+    "DIVISLAB":   "Healthcare",
+    "DRREDDY":    "Healthcare",
+    "EICHERMOT":  "Automobile",
+    "GRASIM":     "Materials",
+    "HCLTECH":    "IT",
+    "HDFCBANK":   "Financial Services",
+    "HDFCLIFE":   "Financial Services",
+    "HEROMOTOCO": "Automobile",
+    "HINDALCO":   "Metals & Mining",
+    "HINDUNILVR": "FMCG",
+    "ICICIBANK":  "Financial Services",
+    "ITC":        "FMCG",
+    "INDUSINDBK": "Financial Services",
+    "INFY":       "IT",
+    "JSWSTEEL":   "Metals & Mining",
+    "KOTAKBANK":  "Financial Services",
+    "LTIM":       "IT",
+    "LT":         "Infrastructure",
+    "M&M":        "Automobile",
+    "MARUTI":     "Automobile",
+    "NTPC":       "Utilities",
+    "NESTLEIND":  "FMCG",
+    "ONGC":       "Energy",
+    "POWERGRID":  "Utilities",
+    "RELIANCE":   "Energy",
+    "SBILIFE":    "Financial Services",
+    "SBIN":       "Financial Services",
+    "SUNPHARMA":  "Healthcare",
+    "TCS":        "IT",
+    "TATACONSUM": "FMCG",
+    "TATAMOTORS": "Automobile",
+    "TATASTEEL":  "Metals & Mining",
+    "TECHM":      "IT",
+    "TITAN":      "Consumer Durables",
+    "ULTRACEMCO": "Materials",
+    "UPL":        "Materials",
+    "WIPRO":      "IT",
+}

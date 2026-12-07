@@ -47,3 +47,5 @@ data/staging/*
 models/
 reports/*.png
 reports/*.json
+reports/forecasting/*.csv
+reports/forecasting/*.png

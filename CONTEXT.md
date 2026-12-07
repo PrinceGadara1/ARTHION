@@ -69,3 +69,30 @@ SQLAlchemy (connection pool) is the Python interface to TimescaleDB. Alembic han
 - [x] 2.1-S4 50-example labelling + VADER vs FinBERT evaluation
 - [x] 2.1-S5 daily_sentiment migration + recency-weighted aggregation
 - [x] 2.1-S6 sentiment vs price plot
+
+## Step 2.2 — Time-series modelling
+
+### Step 2.2 rules
+- DB symbols are bare (`RELIANCE`, not `RELIANCE.NS`).
+- `ohlcv.timestamp` is UTC of IST midnight so `trade_date = timestamp.tz_convert("Asia/Kolkata").date`.
+- DB `close` = yfinance `Close` (split-adjusted, NOT dividend-adjusted).
+- Indicators are computed from OHLCV via `src/analytics/indicators.py`, not read from `technical_indicators`.
+- Chronological splits only with `WF_GAP_DAYS` embargo.
+- Per-stock scaling fitted on train only.
+- `shift(-1)` allowed ONLY in `make_targets`.
+- Seeds from `config/settings.py`; tests synthetic/offline.
+- No stretch goals (no ensemble, no TFT).
+- Code in `src/forecasting/`, outputs in `reports/forecasting/`.
+
+### Step 2.2 checklist
+- [x] 2.2-S0 setup + data audit
+- [x] 2.2-S1 10y OHLCV + NIFTY index backfill
+- [x] 2.2-S2 EDA + time-series baselines
+- [x] 2.2-S3 feature engineering & no-leakage targets
+- [ ] 2.2-S4
+- [ ] 2.2-S5
+- [ ] 2.2-S6
+- [ ] 2.2-S7
+- [ ] 2.2-S8
+- [ ] 2.2-S9
+- [ ] 2.2-S10

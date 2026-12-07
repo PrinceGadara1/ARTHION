@@ -126,6 +126,7 @@ def test_real_env_var_overrides_dotenv(tmp_path, monkeypatch):
     # Set real environment variables prior to loading .env
     monkeypatch.setenv("POSTGRES_PORT", "9999")
     monkeypatch.setenv("TELEGRAM_CHAT_ID", "from_real_environment")
+    monkeypatch.delenv("ALERT_CHANNELS", raising=False)
 
     # Load the fake .env with override=False
     load_dotenv(dotenv_path=fake_dotenv, override=False)

@@ -59,6 +59,7 @@ SQLAlchemy (connection pool) is the Python interface to TimescaleDB. Alembic han
 ## Phase 2 data contracts
 - Mongo news_articles.sentiment (currently null) becomes an object: {vader: {compound, pos, neu, neg, scored_at}, finbert: {label, p_positive, p_neutral, p_negative, score, model, scored_at}}. FinBERT score = p_positive - p_negative. NOTE: $set on "sentiment.vader" FAILS while sentiment is null; normalise null to {} first.
 - TimescaleDB table daily_sentiment: (symbol TEXT, trade_date DATE, finbert_score NUMERIC, vader_score NUMERIC, n_articles INT, computed_at TIMESTAMPTZ), PK (symbol, trade_date). One row per symbol per day that has news; no row when there are no articles (never fabricate 0).
+- TimescaleDB table price_predictions: (symbol TEXT, trade_date DATE, model_name TEXT, horizon_days INT, prob_up NUMERIC, pred_return NUMERIC, model_version TEXT, created_at TIMESTAMPTZ), PK (symbol, trade_date, model_name, horizon_days). trade_date is the date features are as-of; prediction is for the NEXT trading day.
 - Recency weight = 0.5 ** (age_hours / SENTIMENT_HALF_LIFE_HOURS), age measured from as_of = ds at 15:30 IST; only articles published <= as_of and within SENTIMENT_LOOKBACK_HOURS count. news.ticker is an array: one article contributes to every ticker it lists.
 
 ## Step 2.1 checklist
@@ -91,8 +92,8 @@ SQLAlchemy (connection pool) is the Python interface to TimescaleDB. Alembic han
 - [x] 2.2-S3 feature engineering & no-leakage targets
 - [x] 2.2-S4 walk-forward splits & evaluation metrics
 - [x] 2.2-S5 pooled XGBoost classifier & regressor
-- [ ] 2.2-S6
-- [ ] 2.2-S7
-- [ ] 2.2-S8
-- [ ] 2.2-S9
-- [ ] 2.2-S10
+- [x] 2.2-S6 LSTM sequence dataset & per-stock scaler
+- [x] 2.2-S7 PriceLSTM multi-task model & walk-forward runner
+- [x] 2.2-S8 sentiment features & multi-signal XGBoost comparison
+- [x] 2.2-S9 aligned model comparison & Top-10 trading simulation
+- [x] 2.2-S10 price_predictions migration, model registry, daily inference & docs

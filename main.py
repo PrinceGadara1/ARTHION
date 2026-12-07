@@ -13,6 +13,7 @@ Also exposes database and pipeline sub-commands:
     python main.py start-scheduler --once — run pipeline once then exit (Step 1.4)
     python main.py score-news        — bulk-score unscored Mongo news articles (Step 2.1)
     python main.py compute-sentiment — aggregate daily recency-weighted sentiment (Step 2.1)
+    python main.py predict-prices    — train final models & upsert next-day predictions (Step 2.2)
 """
 
 import sys
@@ -151,6 +152,15 @@ def cmd_compute_sentiment():
     logger.info("########## compute-sentiment finished ##########")
 
 
+def cmd_predict_prices():
+    """Step 2.2: train final XGBoost & PriceLSTM as-of --ds and upsert predictions."""
+    from src.forecasting.predict_latest import main as predict_main
+
+    logger.info("########## predict-prices: daily price prediction ##########")
+    predict_main(sys.argv[2:], prog="python main.py predict-prices")
+    logger.info("########## predict-prices finished ##########")
+
+
 _COMMANDS = {
     "load-db":           cmd_load_db,
     "init-db":           cmd_init_db,
@@ -159,6 +169,7 @@ _COMMANDS = {
     "start-scheduler":   cmd_start_scheduler,
     "score-news":        cmd_score_news,
     "compute-sentiment": cmd_compute_sentiment,
+    "predict-prices":    cmd_predict_prices,
 }
 
 

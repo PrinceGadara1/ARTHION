@@ -95,6 +95,19 @@ class DataStore:
             Column("computed_at", DateTime(timezone=True)),
         )
 
+        self._price_predictions_table = Table(
+            "price_predictions",
+            self._metadata,
+            Column("symbol", String, primary_key=True),
+            Column("trade_date", Date, primary_key=True),
+            Column("model_name", String, primary_key=True),
+            Column("horizon_days", Integer, primary_key=True),
+            Column("prob_up", Numeric),
+            Column("pred_return", Numeric),
+            Column("model_version", String),
+            Column("created_at", DateTime(timezone=True)),
+        )
+
     def close(self) -> None:
         """
         Dispose the connection pool and close client sockets.
@@ -670,6 +683,122 @@ class DataStore:
 
         query_parts.append("ORDER BY trade_date")
         stmt = text(" ".join(query_parts))
+
+        with self._engine.connect() as conn:
+            df = pd.read_sql(stmt, conn, params=params)
+        return df
+
+    def upsert_predictions(self, df: pd.DataFrame) -> int:
+        """
+        Upsert model price predictions into TimescaleDB.
+        Uses ON CONFLICT (symbol, trade_date, model_name, horizon_days) DO UPDATE
+        for idempotent daily inference loads.
+        """
+        if df is None or df.empty:
+            return 0
+
+        required_cols = {
+            "symbol",
+            "trade_date",
+            "model_name",
+            "horizon_days",
+            "prob_up",
+            "pred_return",
+            "model_version",
+        }
+        missing_cols = required_cols - set(df.columns)
+        if missing_cols:
+            raise ValueError(f"DataFrame missing required columns: {sorted(missing_cols)}")
+
+        df_clean = df.copy()
+        df_clean["symbol"] = df_clean["symbol"].astype(str).str.strip().str.upper()
+        df_clean["trade_date"] = pd.to_datetime(df_clean["trade_date"]).dt.date
+        df_clean["model_name"] = df_clean["model_name"].astype(str).str.strip()
+        df_clean["horizon_days"] = df_clean["horizon_days"].astype(int)
+        df_clean["model_version"] = df_clean["model_version"].astype(str).str.strip()
+
+        if "created_at" in df_clean.columns:
+            df_clean["created_at"] = pd.to_datetime(df_clean["created_at"], utc=True)
+        else:
+            df_clean["created_at"] = datetime.now(timezone.utc)
+
+        df_clean = df_clean.drop_duplicates(
+            subset=["symbol", "trade_date", "model_name", "horizon_days"],
+            keep="last",
+        )
+
+        cols = [
+            "symbol",
+            "trade_date",
+            "model_name",
+            "horizon_days",
+            "prob_up",
+            "pred_return",
+            "model_version",
+            "created_at",
+        ]
+        records = df_clean[cols].to_dict(orient="records")
+        for r in records:
+            for k, v in r.items():
+                if pd.isna(v):
+                    r[k] = None
+            if r["horizon_days"] is not None:
+                r["horizon_days"] = int(r["horizon_days"])
+
+        total_written = self._execute_chunked_pg_write(
+            table=self._price_predictions_table,
+            records=records,
+            index_elements=["symbol", "trade_date", "model_name", "horizon_days"],
+            update_cols=["prob_up", "pred_return", "model_version", "created_at"],
+            chunk_size=5000,
+        )
+        logger.info(
+            "upsert_predictions: wrote %d rows out of %d attempted",
+            total_written,
+            len(records),
+        )
+        return total_written
+
+    def get_latest_predictions(
+        self,
+        symbol: str | None = None,
+        model_name: str | None = None,
+    ) -> pd.DataFrame:
+        """
+        Fetch the latest trade_date prediction per (symbol, model_name, horizon_days)
+        from price_predictions, optionally filtered by symbol and/or model_name.
+        """
+        where_clauses: list[str] = []
+        params: dict[str, Any] = {}
+
+        if symbol is not None and symbol.strip():
+            clean_sym = symbol.strip().upper()
+            if clean_sym.endswith((".NS", ".BO")):
+                clean_sym = clean_sym[:-3]
+            where_clauses.append("symbol = :symbol")
+            params["symbol"] = clean_sym
+
+        if model_name is not None and model_name.strip():
+            where_clauses.append("model_name = :model_name")
+            params["model_name"] = model_name.strip()
+
+        where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+        stmt = text(
+            f"""
+            SELECT DISTINCT ON (symbol, model_name, horizon_days)
+                symbol,
+                trade_date,
+                model_name,
+                horizon_days,
+                prob_up,
+                pred_return,
+                model_version,
+                created_at
+            FROM price_predictions
+            {where_sql}
+            ORDER BY symbol, model_name, horizon_days, trade_date DESC
+            """
+        )
 
         with self._engine.connect() as conn:
             df = pd.read_sql(stmt, conn, params=params)

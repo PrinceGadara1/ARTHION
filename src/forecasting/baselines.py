@@ -36,25 +36,12 @@ from src.forecasting.eda_timeseries import (
     load_eda_symbol_frames,
     prepare_price_and_returns,
 )
+from src.forecasting.metrics import directional_accuracy, mae as close_mae
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
 DEFAULT_REPORT_PATH = settings.PROJECT_ROOT / "reports" / "forecasting" / "baselines_eda.md"
-
-
-def directional_accuracy(actual_up: np.ndarray, pred_up: np.ndarray) -> float:
-    """Fraction of test days where predicted direction matches actual direction."""
-    if len(actual_up) == 0:
-        return float("nan")
-    return float(np.mean(np.asarray(actual_up, dtype=int) == np.asarray(pred_up, dtype=int)))
-
-
-def close_mae(actual_close: np.ndarray, pred_close: np.ndarray) -> float:
-    """Mean Absolute Error of next-day close price forecasts."""
-    if len(actual_close) == 0:
-        return float("nan")
-    return float(np.mean(np.abs(np.asarray(actual_close, dtype=float) - np.asarray(pred_close, dtype=float))))
 
 
 def evaluate_naive_baselines(

@@ -89,8 +89,8 @@ SQLAlchemy (connection pool) is the Python interface to TimescaleDB. Alembic han
 - [x] 2.2-S1 10y OHLCV + NIFTY index backfill
 - [x] 2.2-S2 EDA + time-series baselines
 - [x] 2.2-S3 feature engineering & no-leakage targets
-- [ ] 2.2-S4
-- [ ] 2.2-S5
+- [x] 2.2-S4 walk-forward splits & evaluation metrics
+- [x] 2.2-S5 pooled XGBoost classifier & regressor
 - [ ] 2.2-S6
 - [ ] 2.2-S7
 - [ ] 2.2-S8

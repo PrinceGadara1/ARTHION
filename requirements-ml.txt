@@ -12,3 +12,11 @@ scipy
 matplotlib
 statsmodels
 xgboost
+
+# Step 2.3 — Signals & risk
+# LightGBM gradient-boosted trees for fast multi-day trading signal classification
+lightgbm
+# Optuna for purged walk-forward hyperparameter tuning
+optuna
+# SHAP TreeExplainer for per-signal feature attribution and explanations
+shap

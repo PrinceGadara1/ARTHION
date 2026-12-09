@@ -108,6 +108,20 @@ class DataStore:
             Column("created_at", DateTime(timezone=True)),
         )
 
+        self._fii_dii_flows_table = Table(
+            "fii_dii_flows",
+            self._metadata,
+            Column("trade_date", Date, primary_key=True),
+            Column("fii_buy", Numeric),
+            Column("fii_sell", Numeric),
+            Column("fii_net", Numeric),
+            Column("dii_buy", Numeric),
+            Column("dii_sell", Numeric),
+            Column("dii_net", Numeric),
+            Column("source", String),
+            Column("loaded_at", DateTime(timezone=True)),
+        )
+
     def close(self) -> None:
         """
         Dispose the connection pool and close client sockets.
@@ -800,6 +814,112 @@ class DataStore:
             """
         )
 
+        with self._engine.connect() as conn:
+            df = pd.read_sql(stmt, conn, params=params)
+        return df
+
+    # -------------------------------------------------------------------------
+    # FII/DII Cash-Market Flows (TimescaleDB)
+    # -------------------------------------------------------------------------
+    def upsert_fii_dii(self, df: pd.DataFrame) -> int:
+        """
+        Upsert daily FII/DII cash-market flows (Rs crore) into TimescaleDB.
+        Uses ON CONFLICT (trade_date) DO UPDATE for idempotent loads.
+        """
+        if df is None or df.empty:
+            return 0
+
+        if "trade_date" not in df.columns:
+            raise ValueError("DataFrame missing required column: 'trade_date'")
+
+        df_clean = df.copy()
+        df_clean["trade_date"] = pd.to_datetime(df_clean["trade_date"]).dt.date
+
+        num_cols = ["fii_buy", "fii_sell", "fii_net", "dii_buy", "dii_sell", "dii_net"]
+        for col in num_cols:
+            if col not in df_clean.columns:
+                df_clean[col] = None
+            else:
+                df_clean[col] = pd.to_numeric(df_clean[col], errors="coerce")
+
+        if "source" not in df_clean.columns:
+            df_clean["source"] = None
+
+        if "loaded_at" in df_clean.columns:
+            df_clean["loaded_at"] = pd.to_datetime(df_clean["loaded_at"], utc=True)
+        else:
+            df_clean["loaded_at"] = datetime.now(timezone.utc)
+
+        df_clean = df_clean.drop_duplicates(subset=["trade_date"], keep="last")
+
+        cols = [
+            "trade_date",
+            "fii_buy",
+            "fii_sell",
+            "fii_net",
+            "dii_buy",
+            "dii_sell",
+            "dii_net",
+            "source",
+            "loaded_at",
+        ]
+        records = df_clean[cols].to_dict(orient="records")
+        for r in records:
+            for k, v in r.items():
+                if pd.isna(v):
+                    r[k] = None
+
+        total_written = self._execute_chunked_pg_write(
+            table=self._fii_dii_flows_table,
+            records=records,
+            index_elements=["trade_date"],
+            update_cols=[
+                "fii_buy",
+                "fii_sell",
+                "fii_net",
+                "dii_buy",
+                "dii_sell",
+                "dii_net",
+                "source",
+                "loaded_at",
+            ],
+            chunk_size=5000,
+        )
+        logger.info(
+            "upsert_fii_dii: wrote %d rows out of %d attempted",
+            total_written,
+            len(records),
+        )
+        return total_written
+
+    def get_fii_dii(
+        self,
+        start: str | date | None = None,
+        end: str | date | None = None,
+    ) -> pd.DataFrame:
+        """
+        Fetch daily FII/DII flows from TimescaleDB ordered by trade_date.
+        """
+        query_parts = [
+            "SELECT trade_date, fii_buy, fii_sell, fii_net, dii_buy, dii_sell, dii_net, source, loaded_at",
+            "FROM fii_dii_flows",
+        ]
+        where_clauses: list[str] = []
+        params: dict[str, Any] = {}
+
+        if start is not None:
+            where_clauses.append("trade_date >= :start")
+            params["start"] = pd.to_datetime(start).date()
+
+        if end is not None:
+            where_clauses.append("trade_date <= :end")
+            params["end"] = pd.to_datetime(end).date()
+
+        if where_clauses:
+            query_parts.append("WHERE " + " AND ".join(where_clauses))
+        query_parts.append("ORDER BY trade_date")
+
+        stmt = text(" ".join(query_parts))
         with self._engine.connect() as conn:
             df = pd.read_sql(stmt, conn, params=params)
         return df

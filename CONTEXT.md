@@ -1,7 +1,7 @@
 # StockX — Project Context (read this first)
 
 ## Project
-NSE/BSE AI Stock Analysis Platform. Phase 1 (multi-DB storage + Airflow pipeline) is DONE; now in Phase 2, Step 2.1 (NLP & sentiment analysis).
+NSE/BSE AI Stock Analysis Platform. Phase 1 (multi-DB storage + Airflow pipeline) and Phase 2 Steps 2.1–2.2 are DONE; now in Phase 2, Step 2.3 (Signals & risk).
 
 ## Rules for any AI working here
 - Read this file first. Open ONLY files named in the task.
@@ -56,47 +56,22 @@ SQLAlchemy (connection pool) is the Python interface to TimescaleDB. Alembic han
 - ML deps only in requirements-ml.txt. Model-loading tests are @pytest.mark.slow. Models cache to settings.HF_CACHE_DIR.
 - No look-ahead: a feature for day ds may only use information available at ds 15:30 IST.
 
-## Phase 2 data contracts
-- Mongo news_articles.sentiment (currently null) becomes an object: {vader: {compound, pos, neu, neg, scored_at}, finbert: {label, p_positive, p_neutral, p_negative, score, model, scored_at}}. FinBERT score = p_positive - p_negative. NOTE: $set on "sentiment.vader" FAILS while sentiment is null; normalise null to {} first.
-- TimescaleDB table daily_sentiment: (symbol TEXT, trade_date DATE, finbert_score NUMERIC, vader_score NUMERIC, n_articles INT, computed_at TIMESTAMPTZ), PK (symbol, trade_date). One row per symbol per day that has news; no row when there are no articles (never fabricate 0).
-- TimescaleDB table price_predictions: (symbol TEXT, trade_date DATE, model_name TEXT, horizon_days INT, prob_up NUMERIC, pred_return NUMERIC, model_version TEXT, created_at TIMESTAMPTZ), PK (symbol, trade_date, model_name, horizon_days). trade_date is the date features are as-of; prediction is for the NEXT trading day.
-- Recency weight = 0.5 ** (age_hours / SENTIMENT_HALF_LIFE_HOURS), age measured from as_of = ds at 15:30 IST; only articles published <= as_of and within SENTIMENT_LOOKBACK_HOURS count. news.ticker is an array: one article contributes to every ticker it lists.
+## Step 2.1 — NLP & sentiment (DONE)
+- Mongo `news_articles.sentiment`: `{vader: {compound, pos, neu, neg, scored_at}, finbert: {label, p_positive, p_neutral, p_negative, score, model, scored_at}}`; `score = p_positive - p_negative`; normalise `null` to `{}` before `$set` on `sentiment.vader`.
+- TimescaleDB `daily_sentiment`: `(symbol TEXT, trade_date DATE, finbert_score NUMERIC, vader_score NUMERIC, n_articles INT, computed_at TIMESTAMPTZ)` PK `(symbol, trade_date)`; no row when no articles (never fabricate 0).
+- Recency weight = `0.5 ** (age_hours / SENTIMENT_HALF_LIFE_HOURS)` from `as_of = ds` 15:30 IST within `SENTIMENT_LOOKBACK_HOURS`; `news.ticker` array contributes to every listed ticker.
+- Checklist [x]: S0 setup+refresh, S1 VADER, S2 FinBERT, S3 `python main.py score-news`, S4 50-example eval, S5 `daily_sentiment` migration+aggregation, S6 sentiment vs price plot.
 
-## Step 2.1 checklist
-- [x] 2.1-S0 setup + CONTEXT refresh
-- [x] 2.1-S1 VADER baseline -> Mongo
-- [x] 2.1-S2 FinBERT scorer + batching benchmark
-- [x] 2.1-S3 bulk scoring runner (python main.py score-news)
-- [x] 2.1-S4 50-example labelling + VADER vs FinBERT evaluation
-- [x] 2.1-S5 daily_sentiment migration + recency-weighted aggregation
-- [x] 2.1-S6 sentiment vs price plot
+## Step 2.2 — Time-series modelling (DONE)
+- Data contracts: bare DB symbols (`RELIANCE`, not `.NS`); `trade_date = timestamp.tz_convert("Asia/Kolkata").date`; `close` = split-adjusted `Close`; reversal glitches (>=30% spike undone next day) are data errors.
+- Universe: 50 NIFTY 50 configured, 49 with OHLCV (`TATAMOTORS`->`TMPV` starting `2025-10-14`, NaN until ~200d & risk `Unknown` until 252d; `LTIM` 0 rows / 404 on yfinance).
+- Rules: indicators via `src/analytics/indicators.py` (not `technical_indicators` table); `shift(-1)` only in `make_targets`; chronological splits with `WF_GAP_DAYS` embargo; per-stock scaling on train only; seeds from `config/settings.py`; code in `src/forecasting/`, outputs in `reports/forecasting/`. No stretch goals.
+- TimescaleDB `price_predictions`: `(symbol TEXT, trade_date DATE, model_name TEXT, horizon_days INT, prob_up NUMERIC, pred_return NUMERIC, model_version TEXT, created_at TIMESTAMPTZ)` PK `(symbol, trade_date, model_name, horizon_days)` (as-of `trade_date` -> next trading day).
+- Interfaces: `src/forecasting/sentiment_features.py` (`load_daily_sentiment`, `build_sentiment_features` -> `finbert_score`, `n_articles`, `has_news`, `sent_3d_mean`), `DataStore.upsert_predictions` / `get_latest_predictions`, `DataStore.upsert_daily_sentiment` / `get_daily_sentiment`.
+- Checklist [x]: S0 setup+audit, S1 10y OHLCV+NIFTY backfill, S2 EDA+baselines, S3 features+targets, S4 walk-forward splits, S5 XGBoost, S6 LSTM dataset+scaler, S7 PriceLSTM, S8 sentiment+XGBoost, S9 aligned comparison+Top-10 sim, S10 `price_predictions` migration, registry & daily inference.
 
-## Step 2.2 — Time-series modelling
-
-### Step 2.2 rules
-- DB symbols are bare (`RELIANCE`, not `RELIANCE.NS`).
-- `ohlcv.timestamp` is UTC of IST midnight so `trade_date = timestamp.tz_convert("Asia/Kolkata").date`.
-- DB `close` = yfinance `Close` (split-adjusted, NOT dividend-adjusted).
-- Reversal glitches (>=30% spike fully undone next day) are data errors, never real; real large moves stay.
-- Universe is 50 NIFTY 50 symbols configured (49 with OHLCV rows after replacing `TATAMOTORS` with `TMPV`; `LTIM` still missing — `LTIM.NS` returns 0 rows / HTTP 404 on yfinance).
-- TMPV history starts 2025-10-14 (demerger); expect NaN features until ~200 trading days and risk 'Unknown' until 252.
-- Indicators are computed from OHLCV via `src/analytics/indicators.py`, not read from `technical_indicators`.
-- Chronological splits only with `WF_GAP_DAYS` embargo.
-- Per-stock scaling fitted on train only.
-- `shift(-1)` allowed ONLY in `make_targets`.
-- Seeds from `config/settings.py`; tests synthetic/offline.
-- No stretch goals (no ensemble, no TFT).
-- Code in `src/forecasting/`, outputs in `reports/forecasting/`.
-
-### Step 2.2 checklist
-- [x] 2.2-S0 setup + data audit
-- [x] 2.2-S1 10y OHLCV + NIFTY index backfill
-- [x] 2.2-S2 EDA + time-series baselines
-- [x] 2.2-S3 feature engineering & no-leakage targets
-- [x] 2.2-S4 walk-forward splits & evaluation metrics
-- [x] 2.2-S5 pooled XGBoost classifier & regressor
-- [x] 2.2-S6 LSTM sequence dataset & per-stock scaler
-- [x] 2.2-S7 PriceLSTM multi-task model & walk-forward runner
-- [x] 2.2-S8 sentiment features & multi-signal XGBoost comparison
-- [x] 2.2-S9 aligned model comparison & Top-10 trading simulation
-- [x] 2.2-S10 price_predictions migration, model registry, daily inference & docs
+## Step 2.3 — Signals & risk
+- Rules: `shift(-h)` for labels ONLY in `src/signals/labels.py`; embargo `>= SIGNAL_HORIZON_DAYS` between any train end and test start (5-day labels overlap); no P/E or other fundamentals as training features (no point-in-time history); missing sentiment/flows stay NaN, never 0; flows for day `d` are usable only from `d+1` (published after close); hyperparameters tuned only on data `<= SIGNAL_TUNE_END`, `SIGNAL_TEST_YEAR` evaluated after params are frozen; every signal ships with confidence + risk rating + `SEBI_DISCLAIMER`; code in `src/signals/`, outputs in `reports/signals/`; no stretch goals (no SMOTE, no ensembles, no Airflow wiring — Airflow image has no ML deps).
+- TimescaleDB `fii_dii_flows`: `(trade_date DATE PK, fii_buy, fii_sell, fii_net, dii_buy, dii_sell, dii_net NUMERIC, source TEXT, loaded_at TIMESTAMPTZ)` (Rs crore, cash market; usable from `trade_date + 1`); interfaces: `DataStore.upsert_fii_dii` / `get_fii_dii`, `python main.py load-fii-dii [--file PATH]`.
+- `SIGNAL_FEATURE_COLUMNS` (30, `src/signals/features_signal.py`): Trend (`ma5, ma20, ma50, ma200, ma20_vs_ma50, ma50_vs_ma200, dist_52w_high, ret_5d, ret_20d`), Oscillators (`rsi_14, macd, macd_hist, bb_position`), Vol/volume (`vol_20d, vol_60d, vol_change_20d, mdd_60d`), Market/sector (`nifty_ret_5d, nifty_ret_20d, sector_ret_5d, sector_ret_20d, rel_nifty_20d, rel_sector_20d, beta_60d`), Calendar (`day_of_week, month`), Flows (`fii_net_5d, dii_net_5d`), Sentiment (`sent_3d_mean, n_articles_3d`).
+- Checklist: [x] S0 setup+audit [x] S1 FII/DII loader [x] S2 30-feature vector [x] S3 labels & purged splits [x] S4 LightGBM baseline + imbalance [ ] S5 Optuna tuning [ ] S6 calibration + OOS evaluation [ ] S7 risk scorer [ ] S8 SHAP explanations [ ] S9 trading_signals table + daily command [ ] S10 docs & final check

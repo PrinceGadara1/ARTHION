@@ -49,3 +49,5 @@ reports/*.png
 reports/*.json
 reports/forecasting/*.csv
 reports/forecasting/*.png
+reports/signals/*.csv
+reports/signals/*.png

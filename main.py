@@ -14,6 +14,7 @@ Also exposes database and pipeline sub-commands:
     python main.py score-news        — bulk-score unscored Mongo news articles (Step 2.1)
     python main.py compute-sentiment — aggregate daily recency-weighted sentiment (Step 2.1)
     python main.py predict-prices    — train final models & upsert next-day predictions (Step 2.2)
+    python main.py load-fii-dii      — load FII/DII cash-market CSVs into TimescaleDB (Step 2.3)
 """
 
 import sys
@@ -161,6 +162,15 @@ def cmd_predict_prices():
     logger.info("########## predict-prices finished ##########")
 
 
+def cmd_load_fii_dii():
+    """Step 2.3: load FII/DII cash-market flow CSVs into TimescaleDB."""
+    from src.data_ingestion.load_fii_dii import main as load_fii_dii_main
+
+    logger.info("########## load-fii-dii: loading FII/DII CSV flows ##########")
+    load_fii_dii_main(sys.argv[2:], prog="python main.py load-fii-dii")
+    logger.info("########## load-fii-dii finished ##########")
+
+
 _COMMANDS = {
     "load-db":           cmd_load_db,
     "init-db":           cmd_init_db,
@@ -170,6 +180,7 @@ _COMMANDS = {
     "score-news":        cmd_score_news,
     "compute-sentiment": cmd_compute_sentiment,
     "predict-prices":    cmd_predict_prices,
+    "load-fii-dii":      cmd_load_fii_dii,
 }
 
 

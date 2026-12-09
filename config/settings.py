@@ -6,6 +6,8 @@ pipeline. Every other script imports from here instead of hardcoding values.
 """
 
 from pathlib import Path
+import json
+import math
 import os
 from typing import Iterable
 
@@ -372,3 +374,61 @@ NIFTY_50_SECTORS: dict[str, str] = {
     "UPL":        "Materials",
     "WIPRO":      "IT",
 }
+
+# ---------------------------------------------------------------------------
+# Step 2.3 — Signals & risk
+# ---------------------------------------------------------------------------
+SIGNAL_HORIZON_DAYS       = int(os.getenv("SIGNAL_HORIZON_DAYS", "5"))
+SIGNAL_THRESHOLD          = float(os.getenv("SIGNAL_THRESHOLD", "0.02"))
+SIGNAL_GAP_DAYS           = int(os.getenv("SIGNAL_GAP_DAYS", "5"))
+SIGNAL_TUNE_END           = os.getenv("SIGNAL_TUNE_END", "2021-12-31")
+SIGNAL_TEST_YEAR          = int(os.getenv("SIGNAL_TEST_YEAR", "2023"))
+OPTUNA_N_TRIALS           = int(os.getenv("OPTUNA_N_TRIALS", "40"))
+OPTUNA_N_FOLDS            = int(os.getenv("OPTUNA_N_FOLDS", "3"))
+LGBM_NUM_THREADS          = int(os.getenv("LGBM_NUM_THREADS", "6"))
+SIGNAL_MODEL_NAME         = os.getenv("SIGNAL_MODEL_NAME", "lgbm_signal")
+SIGNAL_RETRAIN_MAX_AGE_DAYS = int(os.getenv("SIGNAL_RETRAIN_MAX_AGE_DAYS", "30"))
+
+_DEFAULT_RISK_WEIGHTS = {"vol": 0.30, "beta": 0.25, "mdd": 0.25, "neg_sent": 0.20}
+_raw_risk_weights = os.getenv("RISK_WEIGHTS", "").strip()
+RISK_WEIGHTS: dict[str, float] = (
+    {k: float(v) for k, v in json.loads(_raw_risk_weights).items()}
+    if _raw_risk_weights
+    else dict(_DEFAULT_RISK_WEIGHTS)
+)
+if not math.isclose(sum(RISK_WEIGHTS.values()), 1.0, rel_tol=1e-9, abs_tol=1e-9):
+    raise ValueError(f"RISK_WEIGHTS must sum to 1.0, got {sum(RISK_WEIGHTS.values())}")
+
+_DEFAULT_RISK_BANDS: dict[str, tuple[float, float]] = {
+    "vol": (0.10, 0.50),
+    "beta": (0.5, 1.5),
+    "mdd": (0.05, 0.40),
+    "neg_sent": (0.0, 0.5),
+}
+_raw_risk_bands = os.getenv("RISK_BANDS", "").strip()
+RISK_BANDS: dict[str, tuple[float, float]] = (
+    {k: (float(v[0]), float(v[1])) for k, v in json.loads(_raw_risk_bands).items()}
+    if _raw_risk_bands
+    else dict(_DEFAULT_RISK_BANDS)
+)
+
+_raw_risk_cuts = os.getenv("RISK_RATING_CUTS", "33,66").strip()
+_parsed_cuts = [int(x.strip()) for x in _raw_risk_cuts.split(",") if x.strip()]
+if len(_parsed_cuts) != 2:
+    raise ValueError(f"RISK_RATING_CUTS must have 2 values, got {_parsed_cuts}")
+RISK_RATING_CUTS: tuple[int, int] = (_parsed_cuts[0], _parsed_cuts[1])
+
+NEG_SENT_THRESHOLD        = float(os.getenv("NEG_SENT_THRESHOLD", "-0.1"))
+RISK_MIN_HISTORY_DAYS     = int(os.getenv("RISK_MIN_HISTORY_DAYS", "252"))
+# Do not mkdir FII_DII_DIR on import so Airflow / non-ML processes never fail on read-only paths.
+FII_DII_DIR               = Path(os.getenv("FII_DII_DIR", str(DATA_DIR / "raw" / "fii_dii")))
+SEBI_DISCLAIMER           = os.getenv(
+    "SEBI_DISCLAIMER",
+    "This is not investment advice. AI predictions are probabilistic.",
+)
+
+if SIGNAL_HORIZON_DAYS < 1 or SIGNAL_GAP_DAYS < SIGNAL_HORIZON_DAYS:
+    raise ValueError(
+        f"Invalid signal config: SIGNAL_HORIZON_DAYS={SIGNAL_HORIZON_DAYS} must be >= 1 "
+        f"and SIGNAL_GAP_DAYS={SIGNAL_GAP_DAYS} must be >= SIGNAL_HORIZON_DAYS"
+    )

@@ -15,6 +15,7 @@ Run directly:
 from __future__ import annotations
 
 import argparse
+from datetime import date
 import sys
 import time
 from typing import Any
@@ -39,6 +40,44 @@ def strip_ticker_suffix(ticker: str) -> str:
     if clean.endswith((".NS", ".BO")):
         return clean[:-3]
     return clean
+
+
+def filter_symbol_history_start(
+    df: pd.DataFrame,
+    start_map: dict[str, str] | None = None,
+) -> pd.DataFrame:
+    """
+    Drop rows earlier than settings.SYMBOL_HISTORY_START[symbol] (IST trade_date).
+    Ensures demerged/renamed symbols never re-load pre-event history on backfill.
+    """
+    if df is None or df.empty:
+        return df
+
+    rules = getattr(settings, "SYMBOL_HISTORY_START", {}) if start_map is None else start_map
+    if not rules:
+        return df
+
+    out = df
+    ist_dates = pd.to_datetime(out["timestamp"], utc=True).dt.tz_convert(IST_TZ).dt.date
+    keep_mask = pd.Series(True, index=out.index)
+
+    for sym, start_str in rules.items():
+        clean_sym = strip_ticker_suffix(sym)
+        cutoff = date.fromisoformat(start_str)
+        drop_mask = (out["symbol"] == clean_sym) & (ist_dates < cutoff)
+        dropped = int(drop_mask.sum())
+        if dropped > 0:
+            logger.info(
+                "%s: dropped %d row(s) before SYMBOL_HISTORY_START=%s",
+                clean_sym,
+                dropped,
+                cutoff.isoformat(),
+            )
+            keep_mask &= ~drop_mask
+
+    if keep_mask.all():
+        return out
+    return out.loc[keep_mask].reset_index(drop=True)
 
 
 def map_yfinance_to_ohlcv(raw_df: pd.DataFrame, ticker: str) -> pd.DataFrame:
@@ -76,6 +115,7 @@ def map_yfinance_to_ohlcv(raw_df: pd.DataFrame, ticker: str) -> pd.DataFrame:
             "vwap": ((high + low + close) / 3.0).values,
         }
     )
+    mapped = filter_symbol_history_start(mapped)
     return mapped[OHLCV_COLUMNS]
 
 

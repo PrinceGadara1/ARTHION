@@ -50,7 +50,7 @@ NIFTY_50_TICKERS = [
     "KOTAKBANK.NS", "LTIM.NS", "LT.NS", "M&M.NS",
     "MARUTI.NS", "NTPC.NS", "NESTLEIND.NS", "ONGC.NS",
     "POWERGRID.NS", "RELIANCE.NS", "SBILIFE.NS", "SBIN.NS",
-    "SUNPHARMA.NS", "TCS.NS", "TATACONSUM.NS", "TATAMOTORS.NS",
+    "SUNPHARMA.NS", "TCS.NS", "TATACONSUM.NS", "TMPV.NS",
     "TATASTEEL.NS", "TECHM.NS", "TITAN.NS", "ULTRACEMCO.NS",
     "UPL.NS", "WIPRO.NS",
 ]
@@ -123,7 +123,9 @@ COMPANY_NAME_TO_TICKER = {
     "ultratech cement": "ULTRACEMCO",
     "titan company": "TITAN", "titan": "TITAN",
     "bajaj finance": "BAJFINANCE",
-    "tata motors": "TATAMOTORS",
+    "tata motors passenger vehicles": "TMPV",
+    "tmpv": "TMPV",
+    "tata motors": "TMPV",  # post-Nov-2025 "Tata Motors" can also mean TMCV (CV demerger)
     "tata steel": "TATASTEEL",
     "ntpc": "NTPC",
     "power grid corporation": "POWERGRID", "power grid": "POWERGRID",
@@ -313,6 +315,11 @@ RANDOM_SEED           = int(os.getenv("RANDOM_SEED", "42"))
 BACKFILL_PERIOD       = os.getenv("BACKFILL_PERIOD", "10y")
 NIFTY_INDEX_TICKER    = os.getenv("NIFTY_INDEX_TICKER", "^NSEI")
 
+# demerger, pre-demerger series is a different company
+SYMBOL_HISTORY_START: dict[str, str] = {
+    "TMPV": "2025-10-14",
+}
+
 NIFTY_50_SECTORS: dict[str, str] = {
     "ADANIENT":   "Metals & Mining",
     "ADANIPORTS": "Infrastructure",
@@ -357,7 +364,7 @@ NIFTY_50_SECTORS: dict[str, str] = {
     "SUNPHARMA":  "Healthcare",
     "TCS":        "IT",
     "TATACONSUM": "FMCG",
-    "TATAMOTORS": "Automobile",
+    "TMPV":       "Automobile",
     "TATASTEEL":  "Metals & Mining",
     "TECHM":      "IT",
     "TITAN":      "Consumer Durables",

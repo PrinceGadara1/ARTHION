@@ -6,6 +6,7 @@ Data quality validation rules for OHLCV, fundamentals, and news data.
 
 from dataclasses import dataclass
 from typing import Any
+import numpy as np
 import pandas as pd
 
 from config import settings
@@ -329,6 +330,180 @@ def run_ohlcv_checks(
         )
 
     return results
+
+
+def find_reversal_glitches(
+    df: pd.DataFrame,
+    min_abs_ret: float = 0.30,
+    tol: float = 0.05,
+) -> pd.DataFrame:
+    """
+    Detect one-day price reversal glitches in OHLCV close prices.
+
+    A spike day d is flagged when |ret_d| >= min_abs_ret and the next day's
+    return nearly undoes it: |(1 + ret_d) * (1 + ret_{d+1}) - 1| <= tol.
+    Returns a DataFrame of spike days (never raises).
+    """
+    def _empty_result(src: pd.DataFrame | None) -> pd.DataFrame:
+        cols: list[str] = []
+        if src is not None and "symbol" in src.columns:
+            cols.append("symbol")
+        if src is not None and "timestamp" in src.columns:
+            cols.append("timestamp")
+        if src is not None and any(c in src.columns for c in ("timestamp", "trade_date", "date")):
+            cols.append("trade_date")
+        if not cols and (src is None or len(src.columns) == 0):
+            cols = ["symbol", "timestamp", "trade_date"]
+        cols.extend(["prev_close", "close", "next_close", "ret", "next_ret", "net_2d_ret"])
+        return pd.DataFrame(columns=cols)
+
+    try:
+        if df is None or df.empty or "close" not in df.columns:
+            return _empty_result(df)
+
+        work = df.copy()
+        has_symbol = "symbol" in work.columns
+        has_timestamp = "timestamp" in work.columns
+
+        if has_timestamp:
+            ts = pd.to_datetime(work["timestamp"], utc=True, errors="coerce")
+            work["_sort_date"] = ts
+            work["trade_date"] = ts.dt.tz_convert("Asia/Kolkata").dt.date
+            dedup_col = "trade_date"
+        elif "trade_date" in work.columns:
+            work["trade_date"] = pd.to_datetime(work["trade_date"], errors="coerce").dt.date
+            work["_sort_date"] = work["trade_date"]
+            dedup_col = "trade_date"
+        elif "date" in work.columns:
+            work["trade_date"] = pd.to_datetime(work["date"], errors="coerce").dt.date
+            work["_sort_date"] = work["trade_date"]
+            dedup_col = "trade_date"
+        else:
+            dedup_col = None
+
+        if "_sort_date" in work.columns:
+            work = work[work["_sort_date"].notna()].copy()
+
+        sort_cols = (["symbol"] if has_symbol else []) + (["_sort_date"] if "_sort_date" in work.columns else [])
+        if sort_cols:
+            work = work.sort_values(sort_cols, kind="mergesort")
+        if dedup_col is not None:
+            subset = (["symbol"] if has_symbol else []) + [dedup_col]
+            work = work.drop_duplicates(subset=subset, keep="last")
+        work = work.reset_index(drop=True)
+
+        if len(work) < 3:
+            return _empty_result(df)
+
+        curr_close = pd.to_numeric(work["close"], errors="coerce").astype(float)
+        if has_symbol:
+            grp = curr_close.groupby(work["symbol"], sort=False)
+            prev_close = grp.shift(1)
+            next_close = grp.shift(-1)
+        else:
+            prev_close = curr_close.shift(1)
+            next_close = curr_close.shift(-1)
+
+        valid = (
+            prev_close.notna()
+            & curr_close.notna()
+            & next_close.notna()
+            & np.isfinite(prev_close)
+            & np.isfinite(curr_close)
+            & np.isfinite(next_close)
+            & (prev_close > 0)
+            & (curr_close > 0)
+            & (next_close > 0)
+        )
+        ret = (curr_close / prev_close) - 1.0
+        next_ret = (next_close / curr_close) - 1.0
+        net_2d_ret = (1.0 + ret) * (1.0 + next_ret) - 1.0
+        glitch_mask = valid & (ret.abs() >= float(min_abs_ret)) & (net_2d_ret.abs() <= float(tol))
+
+        out = pd.DataFrame(index=work.index[glitch_mask])
+        if has_symbol:
+            out["symbol"] = work.loc[glitch_mask, "symbol"]
+        if has_timestamp:
+            out["timestamp"] = work.loc[glitch_mask, "timestamp"]
+        if "trade_date" in work.columns:
+            out["trade_date"] = work.loc[glitch_mask, "trade_date"]
+        out["prev_close"] = prev_close.loc[glitch_mask].astype(float)
+        out["close"] = curr_close.loc[glitch_mask].astype(float)
+        out["next_close"] = next_close.loc[glitch_mask].astype(float)
+        out["ret"] = ret.loc[glitch_mask].astype(float)
+        out["next_ret"] = next_ret.loc[glitch_mask].astype(float)
+        out["net_2d_ret"] = net_2d_ret.loc[glitch_mask].astype(float)
+        return out.reset_index(drop=True)
+    except Exception as exc:
+        logger.warning("find_reversal_glitches failed on input DataFrame: %s", exc)
+        return _empty_result(df)
+
+
+def validate_no_reversal_glitch(
+    df: pd.DataFrame,
+    min_abs_ret: float = 0.30,
+    tol: float = 0.05,
+) -> ValidationResult:
+    """
+    Validate that an OHLCV DataFrame contains no one-day reversal glitches.
+    Never raises; returns a ValidationResult.
+    """
+    try:
+        if df is None:
+            return ValidationResult(
+                name="ohlcv_no_reversal_glitch",
+                passed=False,
+                severity="ERROR",
+                details="DataFrame is None",
+            )
+        if len(df) == 0:
+            return ValidationResult(
+                name="ohlcv_no_reversal_glitch",
+                passed=True,
+                severity="ERROR",
+                details="No rows to check for reversal glitches",
+            )
+        if "close" not in df.columns:
+            return ValidationResult(
+                name="ohlcv_no_reversal_glitch",
+                passed=False,
+                severity="ERROR",
+                details="Missing 'close' column in DataFrame",
+            )
+
+        glitches = find_reversal_glitches(df, min_abs_ret=min_abs_ret, tol=tol)
+        if glitches.empty:
+            return ValidationResult(
+                name="ohlcv_no_reversal_glitch",
+                passed=True,
+                severity="ERROR",
+                details=f"No reversal glitches detected across {len(df)} row(s)",
+            )
+
+        samples: list[str] = []
+        for row in glitches.head(5).itertuples(index=False):
+            sym = getattr(row, "symbol", None)
+            dt = getattr(row, "trade_date", None)
+            if dt is None:
+                dt = getattr(row, "timestamp", None)
+            label = f"{sym}@{dt}" if sym and dt is not None else (str(sym) if sym else str(dt))
+            samples.append(f"{label} ({row.ret:+.1%} -> {row.next_ret:+.1%})")
+
+        extra = f" (+{len(glitches) - 5} more)" if len(glitches) > 5 else ""
+        return ValidationResult(
+            name="ohlcv_no_reversal_glitch",
+            passed=False,
+            severity="ERROR",
+            details=f"Found {len(glitches)} reversal glitch(es): {', '.join(samples)}{extra}",
+        )
+    except Exception as exc:
+        logger.warning("validate_no_reversal_glitch failed unexpectedly: %s", exc)
+        return ValidationResult(
+            name="ohlcv_no_reversal_glitch",
+            passed=False,
+            severity="ERROR",
+            details=f"Validation error: {exc}",
+        )
 
 
 def run_fundamentals_checks(

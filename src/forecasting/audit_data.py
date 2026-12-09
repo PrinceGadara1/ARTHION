@@ -22,6 +22,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from config import settings
 from src.database import postgres
 from src.database.data_store import DataStore
+from src.quality.validators import find_reversal_glitches
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -144,6 +145,7 @@ def audit_symbol_ohlcv(
             "nan_volume": 0,
             "gaps": [],
             "suspect_days": [],
+            "reversal_glitches": [],
             "meets_cutoff": False,
         }
 
@@ -151,6 +153,8 @@ def audit_symbol_ohlcv(
     valid_dates = [d for d in norm["trade_date"] if pd.notna(d)]
     first_date = min(valid_dates) if valid_dates else None
     last_date = max(valid_dates) if valid_dates else None
+    glitches_df = find_reversal_glitches(norm)
+    reversal_glitches = glitches_df.to_dict("records") if not glitches_df.empty else []
 
     return {
         "symbol": symbol,
@@ -161,6 +165,7 @@ def audit_symbol_ohlcv(
         "nan_volume": int(norm["volume"].isna().sum()),
         "gaps": detect_business_day_gaps(valid_dates, max_missing_bdays=max_missing_bdays),
         "suspect_days": detect_suspect_days(norm, threshold=suspect_threshold),
+        "reversal_glitches": reversal_glitches,
         "meets_cutoff": first_date is not None and first_date <= cutoff_date,
     }
 
@@ -203,6 +208,7 @@ def format_audit_report(
     symbols_with_data = sum(1 for a in symbol_audits if a["rows"] > 0)
     total_gaps = sum(len(a["gaps"]) for a in symbol_audits)
     total_suspects = sum(len(a["suspect_days"]) for a in symbol_audits)
+    total_glitches = sum(len(a.get("reversal_glitches", [])) for a in symbol_audits)
 
     lines: list[str] = [
         "# Step 2.2 Data Audit Report",
@@ -212,6 +218,7 @@ def format_audit_report(
         f"- Total OHLCV rows: {total_rows}",
         f"- Business-day gaps (> {max_missing_bdays} missing weekdays): {total_gaps}",
         f"- Suspect days (|daily return| > {suspect_threshold:.1%}): {total_suspects}",
+        f"- Reversal glitches: {total_glitches}",
         "",
         "## Per-Symbol OHLCV Coverage",
         "| Symbol | Rows | First Date (IST) | Last Date (IST) | NaN Close | NaN Volume | Gaps >5 bd | Suspect Days | <= 2017-06-30 |",
@@ -266,6 +273,30 @@ def format_audit_report(
             lines.append(
                 f"| {sym} | {s['trade_date'].isoformat()} | "
                 f"{s['prev_close']:.2f} | {s['close']:.2f} | {s['daily_return']:+.2%} |"
+            )
+    else:
+        lines.append("None detected.")
+
+    lines.extend(["", "## Reversal Glitches"])
+    glitch_rows = [
+        (a["symbol"], g)
+        for a in symbol_audits
+        for g in a.get("reversal_glitches", [])
+    ]
+    if glitch_rows:
+        lines.extend(
+            [
+                "| Symbol | Trade Date (IST) | Prev Close | Close | Next Close | Return | Next Return | Net 2-Day Return |",
+                "|---|---|---:|---:|---:|---:|---:|---:|",
+            ]
+        )
+        for sym, g in glitch_rows:
+            td = g.get("trade_date")
+            td_str = td.isoformat() if hasattr(td, "isoformat") else str(td)
+            lines.append(
+                f"| {sym} | {td_str} | {g['prev_close']:.2f} | {g['close']:.2f} | "
+                f"{g['next_close']:.2f} | {g['ret']:+.2%} | {g['next_ret']:+.2%} | "
+                f"{g['net_2d_ret']:+.2%} |"
             )
     else:
         lines.append("None detected.")
@@ -374,15 +405,16 @@ def run_audit(
             suspect_threshold=suspect_threshold,
         )
         symbol_audits.append(audit)
-        if audit["gaps"] or audit["suspect_days"] or audit["nan_close"] or audit["nan_volume"]:
+        if audit["gaps"] or audit["suspect_days"] or audit["reversal_glitches"] or audit["nan_close"] or audit["nan_volume"]:
             logger.info(
-                "%s: rows=%d, range=%s..%s, gaps=%d, suspect_days=%d, nan_close=%d, nan_volume=%d",
+                "%s: rows=%d, range=%s..%s, gaps=%d, suspect_days=%d, reversal_glitches=%d, nan_close=%d, nan_volume=%d",
                 sym,
                 audit["rows"],
                 audit["first_trade_date"],
                 audit["last_trade_date"],
                 len(audit["gaps"]),
                 len(audit["suspect_days"]),
+                len(audit["reversal_glitches"]),
                 audit["nan_close"],
                 audit["nan_volume"],
             )
@@ -402,10 +434,12 @@ def run_audit(
     output_path.write_text(report_text, encoding="utf-8")
 
     total_suspects = sum(len(a["suspect_days"]) for a in symbol_audits)
+    total_glitches = sum(len(a["reversal_glitches"]) for a in symbol_audits)
     total_gaps = sum(len(a["gaps"]) for a in symbol_audits)
     logger.info(
-        "Audit complete: %d suspect days, %d gaps >%d bd, verdict=%s (%d/%d <= %s). Report: %s",
+        "Audit complete: %d suspect days, %d reversal glitches, %d gaps >%d bd, verdict=%s (%d/%d <= %s). Report: %s",
         total_suspects,
+        total_glitches,
         total_gaps,
         max_missing_bdays,
         "PASS" if verdict["passed"] else "FAIL",

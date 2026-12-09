@@ -77,6 +77,9 @@ SQLAlchemy (connection pool) is the Python interface to TimescaleDB. Alembic han
 - DB symbols are bare (`RELIANCE`, not `RELIANCE.NS`).
 - `ohlcv.timestamp` is UTC of IST midnight so `trade_date = timestamp.tz_convert("Asia/Kolkata").date`.
 - DB `close` = yfinance `Close` (split-adjusted, NOT dividend-adjusted).
+- Reversal glitches (>=30% spike fully undone next day) are data errors, never real; real large moves stay.
+- Universe is 50 NIFTY 50 symbols configured (49 with OHLCV rows after replacing `TATAMOTORS` with `TMPV`; `LTIM` still missing — `LTIM.NS` returns 0 rows / HTTP 404 on yfinance).
+- TMPV history starts 2025-10-14 (demerger); expect NaN features until ~200 trading days and risk 'Unknown' until 252.
 - Indicators are computed from OHLCV via `src/analytics/indicators.py`, not read from `technical_indicators`.
 - Chronological splits only with `WF_GAP_DAYS` embargo.
 - Per-stock scaling fitted on train only.

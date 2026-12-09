@@ -1,10 +1,11 @@
 # Step 2.2 Data Audit Report
 
 ## Overview
-- Symbols checked: 50 (with OHLCV rows: 48)
-- Total OHLCV rows: 117196
+- Symbols checked: 50 (with OHLCV rows: 49)
+- Total OHLCV rows: 117481
 - Business-day gaps (> 5 missing weekdays): 0
 - Suspect days (|daily return| > 20.0%): 23
+- Reversal glitches: 4
 
 ## Per-Symbol OHLCV Coverage
 | Symbol | Rows | First Date (IST) | Last Date (IST) | NaN Close | NaN Volume | Gaps >5 bd | Suspect Days | <= 2017-06-30 |
@@ -52,7 +53,7 @@
 | SUNPHARMA | 2475 | 2016-12-07 | 2026-12-07 | 0 | 0 | 0 | 0 | YES |
 | TCS | 2475 | 2016-12-07 | 2026-12-07 | 0 | 0 | 0 | 0 | YES |
 | TATACONSUM | 2475 | 2016-12-07 | 2026-12-07 | 0 | 0 | 0 | 0 | YES |
-| TATAMOTORS | 0 | - | - | 0 | 0 | 0 | 0 | NO |
+| TMPV | 285 | 2025-10-14 | 2026-12-09 | 0 | 0 | 0 | 0 | NO |
 | TATASTEEL | 2475 | 2016-12-07 | 2026-12-07 | 0 | 0 | 0 | 0 | YES |
 | TECHM | 2475 | 2016-12-07 | 2026-12-07 | 0 | 0 | 0 | 8 | YES |
 | TITAN | 2475 | 2016-12-07 | 2026-12-07 | 0 | 0 | 0 | 0 | YES |
@@ -89,6 +90,14 @@ None detected.
 | TECHM | 2026-06-29 | 1437.10 | 716.90 | -50.11% |
 | TECHM | 2026-11-08 | 915.50 | 1829.90 | +99.88% |
 | TECHM | 2026-11-09 | 1829.90 | 902.50 | -50.68% |
+
+## Reversal Glitches
+| Symbol | Trade Date (IST) | Prev Close | Close | Next Close | Return | Next Return | Net 2-Day Return |
+|---|---|---:|---:|---:|---:|---:|---:|
+| TECHM | 2026-05-01 | 736.75 | 1473.50 | 735.80 | +100.00% | -50.06% | -0.13% |
+| TECHM | 2026-05-28 | 727.80 | 1455.60 | 741.95 | +100.00% | -49.03% | +1.94% |
+| TECHM | 2026-06-26 | 718.55 | 1437.10 | 716.90 | +100.00% | -50.11% | -0.23% |
+| TECHM | 2026-11-08 | 915.50 | 1829.90 | 902.50 | +99.88% | -50.68% | -1.42% |
 
 ## Daily Sentiment Coverage (`daily_sentiment`)
 - Rows: 0

@@ -23,7 +23,7 @@ from sqlalchemy import (
     Table,
     text,
 )
-from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.postgresql import JSONB, insert as pg_insert
 from sqlalchemy.engine import Engine
 
 from src.database import mongo_store, postgres, redis_cache
@@ -120,6 +120,25 @@ class DataStore:
             Column("dii_net", Numeric),
             Column("source", String),
             Column("loaded_at", DateTime(timezone=True)),
+        )
+
+        self._trading_signals_table = Table(
+            "trading_signals",
+            self._metadata,
+            Column("symbol", String, primary_key=True),
+            Column("trade_date", Date, primary_key=True),
+            Column("horizon_days", Integer, primary_key=True),
+            Column("signal", String),
+            Column("confidence", Numeric),
+            Column("p_sell", Numeric),
+            Column("p_hold", Numeric),
+            Column("p_buy", Numeric),
+            Column("risk_score", Numeric),
+            Column("risk_rating", String),
+            Column("drivers", JSONB),
+            Column("explanation", String),
+            Column("model_version", String),
+            Column("created_at", DateTime(timezone=True)),
         )
 
     def close(self) -> None:
@@ -920,6 +939,146 @@ class DataStore:
         query_parts.append("ORDER BY trade_date")
 
         stmt = text(" ".join(query_parts))
+        with self._engine.connect() as conn:
+            df = pd.read_sql(stmt, conn, params=params)
+        return df
+
+    # -------------------------------------------------------------------------
+    # Trading Signals (Step 2.3-S9, TimescaleDB)
+    # -------------------------------------------------------------------------
+    def upsert_signals(self, df: pd.DataFrame) -> int:
+        """
+        Upsert daily trading signals, risk ratings, and SHAP drivers into TimescaleDB.
+        Uses ON CONFLICT (symbol, trade_date, horizon_days) DO UPDATE for idempotent loads.
+        """
+        if df is None or df.empty:
+            return 0
+
+        required_cols = {
+            "symbol",
+            "trade_date",
+            "horizon_days",
+            "signal",
+            "confidence",
+            "p_sell",
+            "p_hold",
+            "p_buy",
+            "risk_rating",
+            "model_version",
+        }
+        missing_cols = required_cols - set(df.columns)
+        if missing_cols:
+            raise ValueError(f"DataFrame missing required columns: {sorted(missing_cols)}")
+
+        df_clean = df.copy()
+        df_clean["symbol"] = df_clean["symbol"].astype(str).str.strip().str.upper()
+        df_clean["trade_date"] = pd.to_datetime(df_clean["trade_date"]).dt.date
+        df_clean["horizon_days"] = df_clean["horizon_days"].astype(int)
+        df_clean["signal"] = df_clean["signal"].astype(str).str.strip().str.upper()
+        df_clean["risk_rating"] = df_clean["risk_rating"].astype(str).str.strip()
+        df_clean["model_version"] = df_clean["model_version"].astype(str).str.strip()
+
+        for col in ("risk_score", "drivers", "explanation"):
+            if col not in df_clean.columns:
+                df_clean[col] = None
+
+        if "created_at" in df_clean.columns:
+            df_clean["created_at"] = pd.to_datetime(df_clean["created_at"], utc=True)
+        else:
+            df_clean["created_at"] = datetime.now(timezone.utc)
+
+        df_clean = df_clean.drop_duplicates(
+            subset=["symbol", "trade_date", "horizon_days"],
+            keep="last",
+        )
+
+        cols = [
+            "symbol",
+            "trade_date",
+            "horizon_days",
+            "signal",
+            "confidence",
+            "p_sell",
+            "p_hold",
+            "p_buy",
+            "risk_score",
+            "risk_rating",
+            "drivers",
+            "explanation",
+            "model_version",
+            "created_at",
+        ]
+        records = df_clean[cols].to_dict(orient="records")
+        for r in records:
+            for k, v in r.items():
+                if not isinstance(v, (list, dict)) and pd.isna(v):
+                    r[k] = None
+            if r["horizon_days"] is not None:
+                r["horizon_days"] = int(r["horizon_days"])
+
+        total_written = self._execute_chunked_pg_write(
+            table=self._trading_signals_table,
+            records=records,
+            index_elements=["symbol", "trade_date", "horizon_days"],
+            update_cols=[
+                "signal",
+                "confidence",
+                "p_sell",
+                "p_hold",
+                "p_buy",
+                "risk_score",
+                "risk_rating",
+                "drivers",
+                "explanation",
+                "model_version",
+                "created_at",
+            ],
+            chunk_size=3000,
+        )
+        logger.info(
+            "upsert_signals: wrote %d rows out of %d attempted",
+            total_written,
+            len(records),
+        )
+        return total_written
+
+    def get_latest_signals(self, symbol: str | None = None) -> pd.DataFrame:
+        """
+        Fetch the latest trade_date signal per (symbol, horizon_days) from
+        trading_signals, optionally filtered by symbol.
+        """
+        where_sql = ""
+        params: dict[str, Any] = {}
+        if symbol is not None and symbol.strip():
+            clean_sym = symbol.strip().upper()
+            if clean_sym.endswith((".NS", ".BO")):
+                clean_sym = clean_sym[:-3]
+            where_sql = "WHERE symbol = :symbol"
+            params["symbol"] = clean_sym
+
+        stmt = text(
+            f"""
+            SELECT DISTINCT ON (symbol, horizon_days)
+                symbol,
+                trade_date,
+                horizon_days,
+                signal,
+                confidence,
+                p_sell,
+                p_hold,
+                p_buy,
+                risk_score,
+                risk_rating,
+                drivers,
+                explanation,
+                model_version,
+                created_at
+            FROM trading_signals
+            {where_sql}
+            ORDER BY symbol, horizon_days, trade_date DESC
+            """
+        )
+
         with self._engine.connect() as conn:
             df = pd.read_sql(stmt, conn, params=params)
         return df

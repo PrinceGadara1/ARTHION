@@ -1,0 +1,69 @@
+{
+  "params": {
+    "num_leaves": 31,
+    "max_depth": 3,
+    "learning_rate": 0.014010966922149279,
+    "n_estimators": 143,
+    "min_child_samples": 266,
+    "subsample": 0.7325973566005713,
+    "colsample_bytree": 0.9094645418823921,
+    "reg_lambda": 19.880984857124922,
+    "reg_alpha": 2.98896188302614
+  },
+  "seed": 42,
+  "n_trials": 40,
+  "n_folds": 3,
+  "embargo_days": 5,
+  "random_folds": false,
+  "tune_end": "2021-12-31",
+  "min_trade_date_used": "2017-12-08",
+  "max_trade_date_used": "2021-12-24",
+  "max_label_end_date_used": "2021-12-31",
+  "n_rows_used": 46280,
+  "metric": "macro_f1",
+  "fold_scores": [
+    0.3502085408408487,
+    0.399957158306886,
+    0.36544444509396795
+  ],
+  "best_mean_macro_f1": 0.3718700480805675,
+  "best_std_macro_f1": 0.025489164663667904,
+  "default_fold_scores": [
+    0.3492044589672696,
+    0.3798117610987261,
+    0.3568380405320104
+  ],
+  "default_mean_macro_f1": 0.3619514201993354,
+  "default_std_macro_f1": 0.015931469632718288,
+  "fold_ranges": [
+    {
+      "fold": 1,
+      "train_start": "2017-12-08",
+      "train_end": "2018-12-06",
+      "val_start": "2018-12-14",
+      "val_end": "2019-12-26",
+      "n_train": 11030,
+      "n_val": 11703
+    },
+    {
+      "fold": 2,
+      "train_start": "2017-12-08",
+      "train_end": "2019-12-18",
+      "val_start": "2019-12-27",
+      "val_end": "2020-12-23",
+      "n_train": 22733,
+      "n_val": 11656
+    },
+    {
+      "fold": 3,
+      "train_start": "2017-12-08",
+      "train_end": "2020-12-16",
+      "val_start": "2020-12-24",
+      "val_end": "2021-12-24",
+      "n_train": 34389,
+      "n_val": 11656
+    }
+  ],
+  "noise_assessment": "The mean macro-F1 gain over S4 defaults (+0.0099) does not exceed the fold-to-fold standard deviation (0.0255), indicating the apparent improvement is within fold-to-fold noise.",
+  "date": "2026-12-09T08:25:00.386256+00:00"
+}

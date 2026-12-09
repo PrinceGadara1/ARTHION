@@ -15,6 +15,7 @@ Also exposes database and pipeline sub-commands:
     python main.py compute-sentiment — aggregate daily recency-weighted sentiment (Step 2.1)
     python main.py predict-prices    — train final models & upsert next-day predictions (Step 2.2)
     python main.py load-fii-dii      — load FII/DII cash-market CSVs into TimescaleDB (Step 2.3)
+    python main.py generate-signals  — generate daily trading signals & risk ratings (Step 2.3)
 """
 
 import sys
@@ -171,6 +172,17 @@ def cmd_load_fii_dii():
     logger.info("########## load-fii-dii finished ##########")
 
 
+def cmd_generate_signals():
+    """Step 2.3: generate daily calibrated signals, risk ratings, and SHAP explanations."""
+    from src.signals.generate_signals import main as generate_signals_main
+
+    logger.info("########## generate-signals: daily trading signals ##########")
+    rc = generate_signals_main(sys.argv[2:], prog="python main.py generate-signals")
+    if rc != 0:
+        sys.exit(rc)
+    logger.info("########## generate-signals finished ##########")
+
+
 _COMMANDS = {
     "load-db":           cmd_load_db,
     "init-db":           cmd_init_db,
@@ -181,6 +193,7 @@ _COMMANDS = {
     "compute-sentiment": cmd_compute_sentiment,
     "predict-prices":    cmd_predict_prices,
     "load-fii-dii":      cmd_load_fii_dii,
+    "generate-signals":  cmd_generate_signals,
 }
 
 

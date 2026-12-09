@@ -129,3 +129,15 @@ package registries, not finance/news APIs. What I *did* verify:
 Run `download_nifty50.py`, `stock_fetcher.py`, and `news_scraper.py`
 yourself first — if yfinance's schema or any RSS feed URL has shifted
 since this was written, those are the first places to check.
+
+## Step 2.3 — Signal Classifier, Risk Scorer & SHAP Explanations
+
+Step 2.3 builds a 5-day 3-class LightGBM signal classifier (`BUY`/`HOLD`/`SELL`), one-vs-rest isotonic probability calibration, a 0–100 composite risk scorer (`Low`/`Medium`/`High`/`Unknown`), and plain-English SHAP explanations stored in TimescaleDB (`trading_signals`). See [docs/STEP_2_3_SIGNALS.md](docs/STEP_2_3_SIGNALS.md) for the full workflow, results, and limitations.
+
+```bash
+# Load FII/DII cash-market flow CSVs into TimescaleDB
+python main.py load-fii-dii [--file PATH]
+
+# Generate daily calibrated signals, risk ratings, and SHAP explanations
+python main.py generate-signals --ds 2026-12-04 [--retrain]
+```

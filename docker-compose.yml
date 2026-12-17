@@ -44,6 +44,8 @@ x-airflow-common: &airflow-common
     - ./src:/opt/airflow/src:z
     - ./config:/opt/airflow/config:z
     - ./data:/opt/airflow/data:z
+    - ./models:/opt/airflow/models:z
+    - ./reports:/opt/airflow/reports:z
     - ./logs:/opt/airflow/logs:z
   user: "${AIRFLOW_UID:-50000}:0"
   depends_on: &airflow-common-depends-on

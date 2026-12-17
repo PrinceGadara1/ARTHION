@@ -141,6 +141,52 @@ class DataStore:
             Column("created_at", DateTime(timezone=True)),
         )
 
+        self._stock_analysis_table = Table(
+            "stock_analysis",
+            self._metadata,
+            Column("symbol", String, primary_key=True),
+            Column("trade_date", Date, primary_key=True),
+            Column("prompt_version", String, primary_key=True),
+            Column("model", String),
+            Column("status", String),
+            Column("stance", String),
+            Column("confidence_pct", Numeric),
+            Column("macro_context", String),
+            Column("company_developments", String),
+            Column("risk_adjusted_view", String),
+            Column("key_risks", JSONB),
+            Column("cited_articles", JSONB),
+            Column("disclaimer", String),
+            Column("input_hash", String),
+            Column("tokens_in", Integer),
+            Column("tokens_out", Integer),
+            Column("errors", JSONB),
+            Column("created_at", DateTime(timezone=True)),
+        )
+
+        self._macro_daily_table = Table(
+            "macro_daily",
+            self._metadata,
+            Column("series", String, primary_key=True),
+            Column("trade_date", Date, primary_key=True),
+            Column("close", Numeric),
+            Column("loaded_at", DateTime(timezone=True)),
+        )
+
+        self._nifty_predictions_table = Table(
+            "nifty_predictions",
+            self._metadata,
+            Column("trade_date", Date, primary_key=True),
+            Column("prob_up", Numeric),
+            Column("prob_std", Numeric),
+            Column("direction", String),
+            Column("confidence", Numeric),
+            Column("drivers", JSONB),
+            Column("narrative", JSONB),
+            Column("model_version", String),
+            Column("created_at", DateTime(timezone=True)),
+        )
+
     def close(self) -> None:
         """
         Dispose the connection pool and close client sockets.
@@ -1079,6 +1125,342 @@ class DataStore:
             """
         )
 
+        with self._engine.connect() as conn:
+            df = pd.read_sql(stmt, conn, params=params)
+        return df
+
+    # -------------------------------------------------------------------------
+    # Stock Analysis (Step 2.4-S7, TimescaleDB)
+    # -------------------------------------------------------------------------
+    def upsert_analysis(
+        self,
+        row: dict[str, Any] | list[dict[str, Any]] | pd.DataFrame,
+    ) -> int:
+        """
+        Upsert one or more stock_analysis rows into TimescaleDB.
+        Uses ON CONFLICT (symbol, trade_date, prompt_version) DO UPDATE.
+        """
+        if row is None:
+            return 0
+
+        if isinstance(row, dict):
+            raw_records = [dict(row)]
+        elif isinstance(row, list):
+            if not row:
+                return 0
+            raw_records = [dict(r) for r in row]
+        elif isinstance(row, pd.DataFrame):
+            if row.empty:
+                return 0
+            raw_records = row.to_dict(orient="records")
+        else:
+            raise TypeError(f"Unsupported row type for upsert_analysis: {type(row).__name__}")
+
+        cols = [
+            "symbol",
+            "trade_date",
+            "prompt_version",
+            "model",
+            "status",
+            "stance",
+            "confidence_pct",
+            "macro_context",
+            "company_developments",
+            "risk_adjusted_view",
+            "key_risks",
+            "cited_articles",
+            "disclaimer",
+            "input_hash",
+            "tokens_in",
+            "tokens_out",
+            "errors",
+            "created_at",
+        ]
+        records: list[dict[str, Any]] = []
+        for raw in raw_records:
+            for req in ("symbol", "trade_date", "prompt_version", "status"):
+                if req not in raw or raw[req] is None:
+                    raise ValueError(f"Analysis row missing required field: {req!r}")
+            clean_sym = str(raw["symbol"]).strip().upper()
+            if clean_sym.endswith((".NS", ".BO")):
+                clean_sym = clean_sym[:-3]
+
+            rec: dict[str, Any] = {c: raw.get(c) for c in cols}
+            rec["symbol"] = clean_sym
+            rec["trade_date"] = pd.to_datetime(raw["trade_date"]).date()
+            rec["prompt_version"] = str(raw["prompt_version"]).strip()
+            rec["status"] = str(raw["status"]).strip().lower()
+            rec["created_at"] = (
+                pd.to_datetime(raw["created_at"], utc=True).to_pydatetime()
+                if raw.get("created_at") is not None
+                else datetime.now(timezone.utc)
+            )
+            for int_col in ("tokens_in", "tokens_out"):
+                if rec[int_col] is not None:
+                    rec[int_col] = int(rec[int_col])
+            for k, v in rec.items():
+                if not isinstance(v, (list, dict)) and pd.isna(v):
+                    rec[k] = None
+            records.append(rec)
+
+        update_cols = [c for c in cols if c not in ("symbol", "trade_date", "prompt_version")]
+        total_written = self._execute_chunked_pg_write(
+            table=self._stock_analysis_table,
+            records=records,
+            index_elements=["symbol", "trade_date", "prompt_version"],
+            update_cols=update_cols,
+            chunk_size=1000,
+        )
+        logger.info(
+            "upsert_analysis: wrote %d rows out of %d attempted",
+            total_written,
+            len(records),
+        )
+        return total_written
+
+    def get_latest_analysis(self, symbol: str | None = None) -> pd.DataFrame:
+        """
+        Fetch the latest trade_date stock_analysis row per symbol from TimescaleDB,
+        optionally filtered by symbol.
+        """
+        where_sql = ""
+        params: dict[str, Any] = {}
+        if symbol is not None and symbol.strip():
+            clean_sym = symbol.strip().upper()
+            if clean_sym.endswith((".NS", ".BO")):
+                clean_sym = clean_sym[:-3]
+            where_sql = "WHERE symbol = :symbol"
+            params["symbol"] = clean_sym
+
+        stmt = text(
+            f"""
+            SELECT DISTINCT ON (symbol)
+                symbol,
+                trade_date,
+                prompt_version,
+                model,
+                status,
+                stance,
+                confidence_pct,
+                macro_context,
+                company_developments,
+                risk_adjusted_view,
+                key_risks,
+                cited_articles,
+                disclaimer,
+                input_hash,
+                tokens_in,
+                tokens_out,
+                errors,
+                created_at
+            FROM stock_analysis
+            {where_sql}
+            ORDER BY symbol, trade_date DESC, created_at DESC
+            """
+        )
+
+        with self._engine.connect() as conn:
+            df = pd.read_sql(stmt, conn, params=params)
+        return df
+
+    # -------------------------------------------------------------------------
+    # Macro Daily Series (Step 2.4-S8, TimescaleDB)
+    # -------------------------------------------------------------------------
+    def upsert_macro(self, df: pd.DataFrame) -> int:
+        """
+        Upsert daily macro series closes into TimescaleDB.
+        Uses ON CONFLICT (series, trade_date) DO UPDATE. Never forward-fills.
+        """
+        if df is None or df.empty:
+            return 0
+
+        required_cols = {"series", "trade_date", "close"}
+        missing_cols = required_cols - set(df.columns)
+        if missing_cols:
+            raise ValueError(f"DataFrame missing required columns: {sorted(missing_cols)}")
+
+        df_clean = df.copy()
+        df_clean["series"] = df_clean["series"].astype(str).str.strip().str.upper()
+        df_clean["trade_date"] = pd.to_datetime(df_clean["trade_date"]).dt.date
+        df_clean["close"] = pd.to_numeric(df_clean["close"], errors="coerce")
+        df_clean = df_clean.dropna(subset=["series", "trade_date", "close"])
+        if df_clean.empty:
+            return 0
+
+        if "loaded_at" in df_clean.columns:
+            df_clean["loaded_at"] = pd.to_datetime(df_clean["loaded_at"], utc=True)
+        else:
+            df_clean["loaded_at"] = datetime.now(timezone.utc)
+
+        df_clean = df_clean.drop_duplicates(subset=["series", "trade_date"], keep="last")
+        cols = ["series", "trade_date", "close", "loaded_at"]
+        records = df_clean[cols].to_dict(orient="records")
+        for r in records:
+            for k, v in r.items():
+                if pd.isna(v):
+                    r[k] = None
+
+        total_written = self._execute_chunked_pg_write(
+            table=self._macro_daily_table,
+            records=records,
+            index_elements=["series", "trade_date"],
+            update_cols=["close", "loaded_at"],
+            chunk_size=5000,
+        )
+        logger.info(
+            "upsert_macro: wrote %d rows out of %d attempted",
+            total_written,
+            len(records),
+        )
+        return total_written
+
+    def get_macro(
+        self,
+        series: str | list[str] | tuple[str, ...] | set[str] | None = None,
+        start: str | date | None = None,
+        end: str | date | None = None,
+    ) -> pd.DataFrame:
+        """
+        Fetch macro_daily rows from TimescaleDB ordered by series, trade_date.
+        """
+        query_parts = [
+            "SELECT series, trade_date, close, loaded_at",
+            "FROM macro_daily",
+        ]
+        where_clauses: list[str] = []
+        params: dict[str, Any] = {}
+
+        if series is not None:
+            if isinstance(series, str):
+                series_list = [series.strip().upper()] if series.strip() else []
+            else:
+                series_list = [str(s).strip().upper() for s in series if str(s).strip()]
+            if not series_list:
+                return pd.DataFrame(columns=["series", "trade_date", "close", "loaded_at"])
+            where_clauses.append("series = ANY(:series)")
+            params["series"] = series_list
+
+        if start is not None:
+            where_clauses.append("trade_date >= :start")
+            params["start"] = pd.to_datetime(start).date()
+
+        if end is not None:
+            where_clauses.append("trade_date <= :end")
+            params["end"] = pd.to_datetime(end).date()
+
+        if where_clauses:
+            query_parts.append("WHERE " + " AND ".join(where_clauses))
+        query_parts.append("ORDER BY series, trade_date")
+
+        stmt = text(" ".join(query_parts))
+        with self._engine.connect() as conn:
+            df = pd.read_sql(stmt, conn, params=params)
+        return df
+
+    # -------------------------------------------------------------------------
+    # NIFTY Predictions (Step 2.4-S9, TimescaleDB)
+    # -------------------------------------------------------------------------
+    def upsert_nifty_prediction(
+        self,
+        row: dict[str, Any] | list[dict[str, Any]] | pd.DataFrame,
+    ) -> int:
+        """
+        Upsert one or more NIFTY next-day direction predictions into TimescaleDB.
+        Uses ON CONFLICT (trade_date) DO UPDATE.
+        """
+        if row is None:
+            return 0
+
+        if isinstance(row, dict):
+            raw_records = [dict(row)]
+        elif isinstance(row, list):
+            if not row:
+                return 0
+            raw_records = [dict(r) for r in row]
+        elif isinstance(row, pd.DataFrame):
+            if row.empty:
+                return 0
+            raw_records = row.to_dict(orient="records")
+        else:
+            raise TypeError(
+                f"Unsupported row type for upsert_nifty_prediction: {type(row).__name__}"
+            )
+
+        cols = [
+            "trade_date",
+            "prob_up",
+            "prob_std",
+            "direction",
+            "confidence",
+            "drivers",
+            "narrative",
+            "model_version",
+            "created_at",
+        ]
+        records: list[dict[str, Any]] = []
+        for raw in raw_records:
+            for req in ("trade_date", "prob_up", "prob_std", "direction", "confidence", "model_version"):
+                if req not in raw or raw[req] is None:
+                    raise ValueError(f"NIFTY prediction row missing required field: {req!r}")
+            rec: dict[str, Any] = {c: raw.get(c) for c in cols}
+            rec["trade_date"] = pd.to_datetime(raw["trade_date"]).date()
+            rec["prob_up"] = float(raw["prob_up"])
+            rec["prob_std"] = float(raw["prob_std"])
+            rec["direction"] = str(raw["direction"]).strip().upper()
+            rec["confidence"] = float(raw["confidence"])
+            rec["model_version"] = str(raw["model_version"]).strip()
+            rec["created_at"] = (
+                pd.to_datetime(raw["created_at"], utc=True).to_pydatetime()
+                if raw.get("created_at") is not None
+                else datetime.now(timezone.utc)
+            )
+            for k, v in rec.items():
+                if not isinstance(v, (list, dict)) and pd.isna(v):
+                    rec[k] = None
+            records.append(rec)
+
+        update_cols = [c for c in cols if c != "trade_date"]
+        total_written = self._execute_chunked_pg_write(
+            table=self._nifty_predictions_table,
+            records=records,
+            index_elements=["trade_date"],
+            update_cols=update_cols,
+            chunk_size=1000,
+        )
+        logger.info(
+            "upsert_nifty_prediction: wrote %d rows out of %d attempted",
+            total_written,
+            len(records),
+        )
+        return total_written
+
+    def get_latest_nifty_prediction(
+        self,
+        trade_date: str | date | None = None,
+    ) -> pd.DataFrame:
+        """
+        Fetch NIFTY prediction(s) from TimescaleDB: exact `trade_date` if given,
+        otherwise the most recent row by `trade_date DESC`.
+        """
+        params: dict[str, Any] = {}
+        if trade_date is not None:
+            where_sql = "WHERE trade_date = :trade_date"
+            params["trade_date"] = pd.to_datetime(trade_date).date()
+            limit_sql = ""
+        else:
+            where_sql = ""
+            limit_sql = "LIMIT 1"
+
+        stmt = text(
+            f"""
+            SELECT trade_date, prob_up, prob_std, direction, confidence,
+                   drivers, narrative, model_version, created_at
+            FROM nifty_predictions
+            {where_sql}
+            ORDER BY trade_date DESC
+            {limit_sql}
+            """
+        )
         with self._engine.connect() as conn:
             df = pd.read_sql(stmt, conn, params=params)
         return df

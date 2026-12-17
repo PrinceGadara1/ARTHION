@@ -176,7 +176,7 @@ def nse_daily_pipeline():
     # skip never blocks the pipeline.
     # Returns: str path OR False (short-circuit value)
     # ------------------------------------------------------------------
-    @task.short_circuit(task_id="fetch_fundamentals")
+    @task.short_circuit(task_id="fetch_fundamentals", ignore_downstream_trigger_rules=False)
     def fetch_fundamentals() -> "str | bool":
         ctx = get_current_context()
         ds: str = ctx["ds"]
@@ -261,7 +261,73 @@ def nse_daily_pipeline():
     )
 
     # T6 depends on T5
-    update_redis(store_counts)
+    redis_res = update_redis(store_counts)
+
+    # ------------------------------------------------------------------
+    # T7..T10 -- Step 2.2 / 2.3 / 2.4 downstream ML & LLM stages
+    # ------------------------------------------------------------------
+    @task(task_id="index_news", trigger_rule=TriggerRule.NONE_FAILED)
+    def index_news(_redis_res: dict) -> dict:
+        from src.rag.index_news import main as index_news_main
+
+        ctx = get_current_context()
+        ds: str = ctx["ds"]
+        rc = index_news_main(["--since", ds])
+        if rc != 0:
+            raise RuntimeError(f"index_news failed with exit code {rc} for ds={ds}")
+        return {"ds": ds, "status": "ok"}
+
+    @task(task_id="generate_signals", trigger_rule=TriggerRule.NONE_FAILED)
+    def generate_signals(_idx_res: dict) -> dict:
+        from src.signals.generate_signals import main as generate_signals_main
+
+        ctx = get_current_context()
+        ds: str = ctx["ds"]
+        rc = generate_signals_main(["--ds", ds])
+        if rc != 0:
+            raise RuntimeError(f"generate_signals failed with exit code {rc} for ds={ds}")
+        return {"ds": ds, "status": "ok"}
+
+    @task(task_id="predict_prices", trigger_rule=TriggerRule.NONE_FAILED)
+    def predict_prices(_sig_res: dict) -> dict:
+        from src.forecasting.predict_latest import main as predict_prices_main
+
+        ctx = get_current_context()
+        ds: str = ctx["ds"]
+        rc = predict_prices_main(["--ds", ds])
+        if rc not in (None, 0):
+            raise RuntimeError(f"predict_prices failed with exit code {rc} for ds={ds}")
+        return {"ds": ds, "status": "ok"}
+
+    @task(task_id="analyze_all", retries=0, trigger_rule=TriggerRule.NONE_FAILED)
+    def run_analyze_all(_pred_res: dict) -> dict:
+        """Isolated LLM stage: failures notify via notify() but keep the DAG green."""
+        ctx = get_current_context()
+        ds: str = ctx["ds"]
+        try:
+            from src.llm.analysis_chain import analyze_all
+
+            summary = analyze_all(ds)
+        except Exception as exc:
+            notify(
+                subject=f"[WARN] nse_daily_pipeline / analyze_all -- {ds}",
+                body=f"LLM analyze_all raised {type(exc).__name__}: {exc}",
+                level="warning",
+            )
+            return {"ds": ds, "error": str(exc)}
+
+        if summary.get("failed", 0) > 0:
+            notify(
+                subject=f"[WARN] nse_daily_pipeline / analyze_all -- {ds}",
+                body=f"analyze_all finished with failed analyses: {summary}",
+                level="warning",
+            )
+        return summary
+
+    idx_res = index_news(redis_res)
+    sig_res = generate_signals(idx_res)
+    pred_res = predict_prices(sig_res)
+    run_analyze_all(pred_res)
 
     # Enforce that check_trading_day gates all parallel fetches
     trading_gate >> [ohlcv_path, fundamentals_res, news_path]

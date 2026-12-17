@@ -17,6 +17,11 @@ Also exposes database and pipeline sub-commands:
     python main.py load-fii-dii      — load FII/DII cash-market CSVs into TimescaleDB (Step 2.3)
     python main.py generate-signals  — generate daily trading signals & risk ratings (Step 2.3)
     python main.py index-news        — embed & index Mongo news chunks into Chroma (Step 2.4)
+    python main.py analyze           — run grounded LLM analysis for one stock (Step 2.4)
+    python main.py analyze-all       — run grounded LLM analysis across signaled stocks (Step 2.4)
+    python main.py load-macro        — load daily macro series into macro_daily (Step 2.4)
+    python main.py predict-nifty     — predict next-day NIFTY 50 direction for --ds (Step 2.4)
+    python main.py nifty-narrative   — generate plain-English narrative for --ds (Step 2.4)
 """
 
 import sys
@@ -195,6 +200,131 @@ def cmd_index_news():
     logger.info("########## index-news finished ##########")
 
 
+def cmd_analyze():
+    """Step 2.4: run grounded LLM analysis for a single symbol on --ds."""
+    import argparse
+
+    from config.settings import SEBI_DISCLAIMER
+    from src.llm.analysis_chain import analyze_symbol
+
+    parser = argparse.ArgumentParser(prog="python main.py analyze")
+    parser.add_argument("--symbol", required=True, type=str, help="NSE ticker (e.g. RELIANCE)")
+    parser.add_argument("--ds", required=True, type=str, help="As-of date (YYYY-MM-DD)")
+    parser.add_argument("--force", action="store_true", help="Bypass Redis cache")
+    args = parser.parse_args(sys.argv[2:])
+
+    logger.info("########## analyze: %s on %s (force=%s) ##########", args.symbol, args.ds, args.force)
+    res = analyze_symbol(args.symbol, args.ds, force=args.force)
+    cache_tag = "cached" if res.cached else "fresh"
+    print(
+        f"symbol={res.symbol} ds={res.trade_date} status={res.status} ({cache_tag}) "
+        f"stance={res.stance} confidence_pct={res.confidence_pct} "
+        f"tokens_in={res.tokens_in} tokens_out={res.tokens_out} hash={res.input_hash[:12]}"
+    )
+    if res.status == "ok":
+        print(f"\n[Macro]\n{res.macro_context}")
+        print(f"\n[Company Developments]\n{res.company_developments}")
+        print(f"\n[Risk-Adjusted View]\n{res.risk_adjusted_view}")
+        if res.key_risks:
+            print(f"\n[Key Risks] {res.key_risks}")
+        if res.cited_articles:
+            print(f"[Citations] {res.cited_articles}")
+    elif res.errors:
+        print(f"errors={res.errors}")
+    print(res.disclaimer or SEBI_DISCLAIMER)
+
+
+def cmd_analyze_all():
+    """Step 2.4: run grounded LLM analysis for all symbols with a signal on --ds."""
+    import argparse
+
+    from config.settings import SEBI_DISCLAIMER
+    from src.llm.analysis_chain import analyze_all
+
+    parser = argparse.ArgumentParser(prog="python main.py analyze-all")
+    parser.add_argument("--ds", required=True, type=str, help="As-of date (YYYY-MM-DD)")
+    parser.add_argument("--force", action="store_true", help="Bypass Redis cache")
+    args = parser.parse_args(sys.argv[2:])
+
+    logger.info("########## analyze-all: %s (force=%s) ##########", args.ds, args.force)
+    summary = analyze_all(args.ds, force=args.force)
+    print(
+        f"ds={args.ds} ok={summary['ok']} failed={summary['failed']} "
+        f"skipped={summary['skipped']} cached={summary['cached']} "
+        f"tokens_in={summary['tokens_in']} tokens_out={summary['tokens_out']}"
+    )
+    print(SEBI_DISCLAIMER)
+
+
+def cmd_load_macro():
+    """Step 2.4: load macro series (SPX, INDIAVIX, USDINR, BRENT) into TimescaleDB."""
+    from src.data_ingestion.load_macro import main as load_macro_main
+
+    logger.info("########## load-macro: loading daily macro series ##########")
+    rc = load_macro_main(sys.argv[2:], prog="python main.py load-macro")
+    if rc != 0:
+        sys.exit(rc)
+    logger.info("########## load-macro finished ##########")
+
+
+def cmd_predict_nifty():
+    """Step 2.4: predict next-day NIFTY 50 direction for trading day --ds."""
+    import argparse
+
+    from config.settings import SEBI_DISCLAIMER
+    from src.nifty.run_nifty import predict_nifty_for_ds
+
+    parser = argparse.ArgumentParser(prog="python main.py predict-nifty")
+    parser.add_argument("--ds", required=True, type=str, help="Predicted trading day T (YYYY-MM-DD)")
+    args = parser.parse_args(sys.argv[2:])
+
+    logger.info("########## predict-nifty: %s ##########", args.ds)
+    try:
+        row = predict_nifty_for_ds(args.ds)
+    except ValueError as exc:
+        logger.error("predict-nifty refused for %s: %s", args.ds, exc)
+        print(f"ERROR: {exc}")
+        sys.exit(1)
+
+    print(
+        f"trade_date={row['trade_date']} direction={row['direction']} "
+        f"prob_up={row['prob_up']:.4f} prob_std={row['prob_std']:.4f} "
+        f"confidence={row['confidence']:.4f} model={row['model_version']}"
+    )
+    print(f"drivers={row['drivers']}")
+    print(SEBI_DISCLAIMER)
+
+
+def cmd_nifty_narrative():
+    """Step 2.4: generate plain-English narrative for NIFTY prediction on --ds."""
+    import argparse
+
+    from config.settings import SEBI_DISCLAIMER
+    from src.llm.nifty_chain import narrate_nifty
+
+    parser = argparse.ArgumentParser(prog="python main.py nifty-narrative")
+    parser.add_argument("--ds", required=True, type=str, help="Predicted trading day T (YYYY-MM-DD)")
+    parser.add_argument("--force", action="store_true", help="Bypass Redis cache")
+    args = parser.parse_args(sys.argv[2:])
+
+    logger.info("########## nifty-narrative: %s (force=%s) ##########", args.ds, args.force)
+    res = narrate_nifty(args.ds, force=args.force)
+    cache_tag = "cached" if res.get("cached") else "fresh"
+    print(
+        f"trade_date={res['trade_date']} status={res['status']} ({cache_tag}) "
+        f"tokens_in={res['tokens_in']} tokens_out={res['tokens_out']}"
+    )
+    if res.get("narrative"):
+        nar = res["narrative"]
+        print(f"headline={nar['headline']}")
+        print(f"explanation={nar['explanation']}")
+        print(f"caveat={nar['caveat']}")
+        print(nar.get("disclaimer", SEBI_DISCLAIMER))
+    else:
+        print(f"errors={res.get('errors')}")
+        print(SEBI_DISCLAIMER)
+
+
 _COMMANDS = {
     "load-db":           cmd_load_db,
     "init-db":           cmd_init_db,
@@ -207,6 +337,11 @@ _COMMANDS = {
     "load-fii-dii":      cmd_load_fii_dii,
     "generate-signals":  cmd_generate_signals,
     "index-news":        cmd_index_news,
+    "analyze":           cmd_analyze,
+    "analyze-all":       cmd_analyze_all,
+    "load-macro":        cmd_load_macro,
+    "predict-nifty":     cmd_predict_nifty,
+    "nifty-narrative":   cmd_nifty_narrative,
 }
 
 

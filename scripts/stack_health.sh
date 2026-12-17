@@ -14,6 +14,7 @@ if [ -f .env ]; then
   POSTGRES_USER="${POSTGRES_USER:-$(grep -E '^POSTGRES_USER=' .env | cut -d= -f2- | tr -d '\"' | tr -d "'")}"
   POSTGRES_DB="${POSTGRES_DB:-$(grep -E '^POSTGRES_DB=' .env | cut -d= -f2- | tr -d '\"' | tr -d "'")}"
   REDIS_PASSWORD="${REDIS_PASSWORD:-$(grep -E '^REDIS_PASSWORD=' .env | cut -d= -f2- | tr -d '\"' | tr -d "'")}"
+  GEMINI_API_KEY="${GEMINI_API_KEY:-$(grep -E '^GEMINI_API_KEY=' .env | cut -d= -f2- | tr -d '\"' | tr -d "'")}"
 fi
 
 FAILED=0
@@ -117,6 +118,46 @@ elif [ "${DAG_REGISTERED}" -eq 1 ]; then
   report_status 1 "Airflow DAG '${DAG_ID}'" "(registered, but PAUSED)"
 else
   report_status 1 "Airflow DAG '${DAG_ID}'" "(not found in scheduler dag list)"
+fi
+
+# 7. Chroma directory exists and chunk count > 0
+PY_BIN="${ROOT_DIR}/.venv/bin/python"
+if [ ! -x "${PY_BIN}" ]; then
+  PY_BIN="python3"
+fi
+if [ -d "${ROOT_DIR}/data/chroma" ]; then
+  CHROMA_COUNT=$("${PY_BIN}" -c "import chromadb; from config.settings import CHROMA_DIR, CHROMA_COLLECTION; c = chromadb.PersistentClient(path=str(CHROMA_DIR)); print(c.get_collection(CHROMA_COLLECTION).count())" 2>/dev/null || echo "0")
+  if [ "${CHROMA_COUNT:-0}" -gt 0 ] 2>/dev/null; then
+    report_status 0 "Chroma news_chunks" "(dir exists, count=${CHROMA_COUNT})"
+  else
+    report_status 1 "Chroma news_chunks" "(dir exists, count=${CHROMA_COUNT:-0})"
+  fi
+else
+  report_status 1 "Chroma news_chunks" "(directory data/chroma missing)"
+fi
+
+# 8. Newest stock_analysis row date
+SA_MAX_DATE=$(docker compose exec -T timescaledb psql -U "${PG_USER}" -d "${PG_DB}" -tAc "SELECT COALESCE(MAX(trade_date)::text, '') FROM stock_analysis;" 2>/dev/null | tr -d '\r\n ' || echo "")
+if [ -n "${SA_MAX_DATE}" ]; then
+  report_status 0 "stock_analysis latest date" "(${SA_MAX_DATE})"
+else
+  report_status 1 "stock_analysis latest date" "(no rows found)"
+fi
+
+# 9. Newest nifty_predictions row
+NP_LATEST=$(docker compose exec -T timescaledb psql -U "${PG_USER}" -d "${PG_DB}" -tAc "SELECT trade_date::text || ' (' || direction || ', p=' || ROUND(prob_up::numeric, 3) || ')' FROM nifty_predictions ORDER BY trade_date DESC LIMIT 1;" 2>/dev/null | tr -d '\r\n' || echo "")
+if [ -n "${NP_LATEST}" ]; then
+  report_status 0 "nifty_predictions latest row" "(${NP_LATEST})"
+else
+  report_status 1 "nifty_predictions latest row" "(no rows found)"
+fi
+
+# 10. GEMINI_API_KEY is set (never print the key itself)
+GEMINI_KEY_VAL="${GEMINI_API_KEY:-}"
+if [ -n "${GEMINI_KEY_VAL}" ] && [ "${GEMINI_KEY_VAL}" != "your-key-here" ]; then
+  report_status 0 "GEMINI_API_KEY" "(set, length=${#GEMINI_KEY_VAL})"
+else
+  report_status 1 "GEMINI_API_KEY" "(missing or placeholder)"
 fi
 
 echo "=================================="

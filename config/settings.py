@@ -463,6 +463,21 @@ PROMPT_VERSION = os.getenv("PROMPT_VERSION", "v1")
 ANALYSIS_CACHE_TTL_DAYS = int(os.getenv("ANALYSIS_CACHE_TTL_DAYS", "7"))
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 
+# Macro series for NIFTY next-day forecasting (Step 2.4-S8).
+MACRO_SERIES_TICKERS: dict[str, str] = {
+    "SPX": "^GSPC",
+    "INDIAVIX": "^INDIAVIX",
+    "USDINR": "INR=X",
+    "BRENT": "BZ=F",
+}
+# Per-series 1-day jump validation limits; INDIAVIX allows up to 70% (real +65.6% spike on 2025-04-07).
+MACRO_JUMP_LIMITS: dict[str, float] = {
+    "SPX": 0.25,
+    "USDINR": 0.25,
+    "BRENT": 0.25,
+    "INDIAVIX": 0.70,
+}
+
 # Conglomerate / group aliases for RAG query ticker expansion (Step 2.4-S3).
 # Every symbol here must exist in NIFTY_50_TICKERS (without .NS).
 GROUP_ALIASES: dict[str, list[str]] = {

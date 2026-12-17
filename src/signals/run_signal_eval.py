@@ -17,13 +17,19 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from scipy.stats import spearmanr
 
 from config import settings
 from src.forecasting.metrics import bootstrap_ci
 from src.signals.calibrate import (
     apply_calibrators,
+    apply_temperature,
+    compute_class_priors,
+    decide_signal,
     expected_calibration_error,
     fit_calibrators,
+    fit_temperature,
+    prior_correct,
     reliability_table,
 )
 from src.signals.dataset_signal import load_signal_dataset
@@ -43,7 +49,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_PARAMS_PATH = _PROJECT_ROOT / "reports" / "signals" / "best_params.json"
 DEFAULT_OUTPUT_DIR = _PROJECT_ROOT / "reports" / "signals"
 ALL_EVAL_YEARS = (2023, 2024, 2025, 2026)
-CONFIDENCE_THRESHOLDS = (0.4, 0.5, 0.6, 0.7)
+CONFIDENCE_THRESHOLDS = (0.3, 0.4, 0.5, 0.6, 0.7)
 
 
 def load_frozen_params(params_path: Path | str = DEFAULT_PARAMS_PATH) -> dict[str, Any]:
@@ -129,15 +135,16 @@ def _compute_confidence_buckets(
     fwd_ret: np.ndarray,
     dates: np.ndarray,
     thresholds: tuple[float, ...] = CONFIDENCE_THRESHOLDS,
+    y_pred: np.ndarray | None = None,
 ) -> list[dict[str, Any]]:
     """Compute count, hit rate, and date-averaged mean 5-day return for BUY and SELL buckets."""
-    y_pred = np.argmax(proba, axis=1)
+    pred = np.argmax(proba, axis=1) if y_pred is None else np.asarray(y_pred, dtype=int)
     rows: list[dict[str, Any]] = []
     for cls in (2, 0):  # BUY then SELL
         cls_name = CLASS_NAMES[cls]
         cls_prob = proba[:, cls]
         for thr in thresholds:
-            mask = (y_pred == cls) & (cls_prob >= thr)
+            mask = (pred == cls) & (cls_prob >= thr)
             cnt = int(np.sum(mask))
             if cnt == 0:
                 rows.append(
@@ -211,6 +218,89 @@ def _compute_buy_sell_spread_ci(
     return point, low, high, int(len(paired))
 
 
+def _compute_rank_ic_ci(
+    edge: np.ndarray,
+    fwd_ret: np.ndarray,
+    dates: np.ndarray,
+    *,
+    seed: int = settings.RANDOM_SEED,
+    n_boot: int = 1000,
+) -> tuple[float, float, float, int]:
+    """
+    Compute per-date Spearman rank-IC between `edge` and `fwd_ret_5d`, returning
+    `(mean_ic, ci_low, ci_high, n_dates)` with date-block bootstrap 95% CI.
+    """
+    df = pd.DataFrame({"edge": edge, "fwd_ret": fwd_ret, "trade_date": dates}).dropna(
+        subset=["edge", "fwd_ret"]
+    )
+    ic_dates: list[Any] = []
+    ic_vals: list[float] = []
+    for dt, grp in df.groupby("trade_date", sort=True):
+        if len(grp) < 5 or grp["edge"].nunique() < 2 or grp["fwd_ret"].nunique() < 2:
+            continue
+        corr = float(spearmanr(grp["edge"], grp["fwd_ret"]).statistic)
+        if np.isfinite(corr):
+            ic_dates.append(dt)
+            ic_vals.append(corr)
+
+    if not ic_vals:
+        return float("nan"), float("nan"), float("nan"), 0
+
+    arr = np.asarray(ic_vals, dtype=float)
+    point, low, high = bootstrap_ci(
+        np.asarray(ic_dates),
+        arr,
+        n_boot=n_boot,
+        ci=0.95,
+        seed=seed,
+        by_date=True,
+    )
+    return point, low, high, int(len(ic_vals))
+
+
+def _compute_quintile_spread_ci(
+    edge: np.ndarray,
+    fwd_ret: np.ndarray,
+    dates: np.ndarray,
+    *,
+    seed: int = settings.RANDOM_SEED,
+    n_boot: int = 1000,
+) -> tuple[float, float, float, int]:
+    """
+    Compute per-date top-quintile minus bottom-quintile (Q5 - Q1) forward return
+    ranked by `edge`, with date-block bootstrap 95% CI.
+    """
+    df = pd.DataFrame({"edge": edge, "fwd_ret": fwd_ret, "trade_date": dates}).dropna(
+        subset=["edge", "fwd_ret"]
+    )
+    q_dates: list[Any] = []
+    q_spreads: list[float] = []
+    for dt, grp in df.groupby("trade_date", sort=True):
+        if len(grp) < 5 or grp["edge"].nunique() < 2:
+            continue
+        q_idx = pd.qcut(grp["edge"].rank(method="first"), 5, labels=False)
+        top_ret = float(grp.loc[q_idx == 4, "fwd_ret"].mean())
+        bot_ret = float(grp.loc[q_idx == 0, "fwd_ret"].mean())
+        spread = top_ret - bot_ret
+        if np.isfinite(spread):
+            q_dates.append(dt)
+            q_spreads.append(spread)
+
+    if not q_spreads:
+        return float("nan"), float("nan"), float("nan"), 0
+
+    arr = np.asarray(q_spreads, dtype=float)
+    point, low, high = bootstrap_ci(
+        np.asarray(q_dates),
+        arr,
+        n_boot=n_boot,
+        ci=0.95,
+        seed=seed,
+        by_date=True,
+    )
+    return point, low, high, int(len(q_spreads))
+
+
 def _interpret_result(
     *,
     spread_point: float,
@@ -220,6 +310,14 @@ def _interpret_result(
     hold_macro_f1: float,
     ece_before: float,
     ece_after: float,
+    calibration_method: str,
+    collapse_passed: bool,
+    rank_ic_point: float,
+    rank_ic_low: float,
+    rank_ic_high: float,
+    q_spread_point: float,
+    q_spread_low: float,
+    q_spread_high: float,
     calibrate_on_test: bool,
 ) -> str:
     """Generate an interpretation paragraph in the Step 2.2 style."""
@@ -250,9 +348,21 @@ def _interpret_result(
         )
 
     f1_diff = cal_macro_f1 - hold_macro_f1
+    ic_phrase = (
+        f"Rank-IC={rank_ic_point:+.4f} [{rank_ic_low:+.4f}, {rank_ic_high:+.4f}]"
+        if not np.isnan(rank_ic_point)
+        else "Rank-IC=n/a"
+    )
+    q_phrase = (
+        f"Q5-Q1={q_spread_point * 100:+.3f}% [{q_spread_low * 100:+.3f}%, {q_spread_high * 100:+.3f}%]"
+        if not np.isnan(q_spread_point)
+        else "Q5-Q1=n/a"
+    )
+    collapse_str = "PASS" if collapse_passed else "FAIL"
     return (
-        f"{ci_phrase} Calibrated LightGBM macro-F1 ({cal_macro_f1:.4f}) beats Always-HOLD ({hold_macro_f1:.4f}) "
-        f"by {f1_diff:+.4f}, and isotonic calibration moved ECE from {ece_before:.4f} to {ece_after:.4f}.{leak_note}"
+        f"{ci_phrase} {ic_phrase}, {q_phrase}, collapse={collapse_str}. "
+        f"LightGBM ({calibration_method}) macro-F1 ({cal_macro_f1:.4f}) vs Always-HOLD ({hold_macro_f1:.4f}) "
+        f"= {f1_diff:+.4f}; chosen-class ECE {ece_before:.4f} -> {ece_after:.4f}.{leak_note}"
     )
 
 
@@ -277,12 +387,25 @@ def _format_year_report(res: dict[str, Any]) -> str:
     prior_eval = res["prior_eval"]
     hold_eval = res["hold_eval"]
 
+    cal_method = res["calibration_method"]
+    if res["calibrate_on_test"]:
+        cal_desc = f"LEAKY {cal_method} calibrate-on-test (break-it)"
+    elif cal_method == "prior_temp":
+        cal_desc = f"prior_correct + temperature scaling (T={res['temperature']:.4f}) on {year - 1} (strictly purged)"
+    else:
+        cal_desc = f"one-vs-rest isotonic on {year - 1} (strictly purged)"
+
+    shares = res["pred_shares"]
+    collapse_label = "PASS" if res["collapse_passed"] else "FAIL"
     lines: list[str] = [
         f"# Step 2.3-S6: Out-of-Sample Signal Evaluation ({year})",
         "",
         f"- **Frozen params**: `reports/signals/best_params.json` (tune_end=`{res['tune_end']}`, seed={res['seed']})",
         f"- **Class weight**: `{res['class_weight']}`",
-        f"- **Calibration mode**: `{'LEAKY calibrate-on-test (break-it)' if res['calibrate_on_test'] else f'one-vs-rest isotonic on {year - 1} (strictly purged)'}`",
+        f"- **Calibration mode**: `{cal_desc}`",
+        f"- **Train priors [SELL, HOLD, BUY]**: `{[round(float(x), 4) for x in res['train_priors']]}`",
+        f"- **Predicted class shares**: SELL `{shares['SELL']:.2%}`, HOLD `{shares['HOLD']:.2%}`, BUY `{shares['BUY']:.2%}`",
+        f"- **Collapse check** (`min_share={res['min_pred_share']:.1%}`): **{collapse_label}**",
         f"- **Train split**: {res['n_train']} rows (`{res['train_start']}` .. `{res['train_end']}`, max `label_end_date` = `{res['train_max_label_end']}`)",
         f"- **Calibration split**: {res['n_cal']} rows (`{res['cal_start']}` .. `{res['cal_end']}`, max `label_end_date` = `{res['cal_max_label_end']}`)",
         f"- **Test split**: {res['n_test']} rows (`{res['test_start']}` .. `{res['test_end']}`)",
@@ -332,10 +455,10 @@ def _format_year_report(res: dict[str, Any]) -> str:
     lines.extend(
         [
             "",
-            "## Probability Calibration (ECE, 10 Bins)",
+            "## Probability Calibration (Chosen-Class ECE, 10 Bins)",
             "",
             f"- **ECE before calibration (raw LightGBM)**: `{res['ece_before']:.4f}`",
-            f"- **ECE after calibration (one-vs-rest isotonic)**: `{res['ece_after']:.4f}`",
+            f"- **ECE after calibration ({res['calibration_method']}, chosen-class confidence)**: `{res['ece_after']:.4f}`",
             "",
             "| Bin | Count | Fraction | Mean Confidence | Empirical Accuracy | |Gap| | ECE Contrib |",
             "|---|---:|---:|---:|---:|---:|---:|",
@@ -387,13 +510,25 @@ def _format_year_report(res: dict[str, Any]) -> str:
     rsp = res["raw_spread_point"]
     rsl = res["raw_spread_low"]
     rsh = res["raw_spread_high"]
+    ric_p = res["rank_ic_point"]
+    ric_l = res["rank_ic_low"]
+    ric_h = res["rank_ic_high"]
+    qp = res["q_spread_point"]
+    ql = res["q_spread_low"]
+    qh = res["q_spread_high"]
     lines.extend(
         [
             "",
-            f"- **BUY-minus-SELL spread, calibrated (paired dates={res['spread_n_dates']})**: "
+            f"- **BUY-minus-SELL spread, calibrated (dates={res['spread_n_dates']})**: "
             f"`{_fmt_pct(sp)}` (95% date-block bootstrap CI: `[{_fmt_pct(sl)}, {_fmt_pct(sh)}]`, 1,000 resamples)",
-            f"- **BUY-minus-SELL spread, uncalibrated (paired dates={res['raw_spread_n_dates']})**: "
+            f"- **BUY-minus-SELL spread, uncalibrated (dates={res['raw_spread_n_dates']})**: "
             f"`{_fmt_pct(rsp)}` (95% date-block bootstrap CI: `[{_fmt_pct(rsl)}, {_fmt_pct(rsh)}]`, 1,000 resamples)",
+            f"- **Spearman rank-IC of `edge` vs `fwd_ret_5d` (dates={res['rank_ic_n_dates']})**: "
+            f"`{ric_p:+.4f}` (95% date-block bootstrap CI: `[{ric_l:+.4f}, {ric_h:+.4f}]`, 1,000 resamples)"
+            if not np.isnan(ric_p)
+            else f"- **Spearman rank-IC of `edge` vs `fwd_ret_5d` (dates={res['rank_ic_n_dates']})**: `n/a`",
+            f"- **Q5-minus-Q1 forward return spread ranked by `edge` (dates={res['q_spread_n_dates']})**: "
+            f"`{_fmt_pct(qp)}` (95% date-block bootstrap CI: `[{_fmt_pct(ql)}, {_fmt_pct(qh)}]`, 1,000 resamples)",
             "",
             "## Interpretation",
             "",
@@ -406,26 +541,35 @@ def _format_year_report(res: dict[str, Any]) -> str:
 
 def _format_summary_report(results: list[dict[str, Any]]) -> str:
     """Render `reports/signals/signal_summary.md` across all evaluated years."""
+    method = results[0]["calibration_method"] if results else settings.SIGNAL_CALIBRATION
     lines: list[str] = [
         "# Step 2.3-S6: Multi-Year Out-of-Sample Signal Evaluation Summary",
         "",
-        "Frozen hyperparameters from `reports/signals/best_params.json`; each year `Y` trains on `label_end_date < (Y-1)-01-01` and calibrates on `Y-1` (`label_end_date < Y-01-01`).",
+        f"Frozen hyperparameters from `reports/signals/best_params.json`; calibration method `{method}`; each year `Y` trains on `label_end_date < (Y-1)-01-01` and calibrates on `Y-1` (`label_end_date < Y-01-01`).",
         "",
-        "| Year | Test Rows | Accuracy | Balanced Acc | Macro-F1 | Always-HOLD F1 | ECE Before | ECE After | Pred SELL Ret | Pred BUY Ret | BUY-SELL Spread (95% CI) |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
+        "| Year | Rows | SELL% | BUY% | Collapse | Macro-F1 | Always-HOLD F1 | ECE Before | ECE After | Rank-IC (Dates) | Q5-Q1 Spread (Dates) | BUY-SELL Spread (Dates) |",
+        "|---|---:|---:|---:|---|---:|---:|---:|---:|---|---|---|",
     ]
     for res in results:
         ce = res["cal_eval"]
         he = res["hold_eval"]
-        m_ret = ce["mean_fwd_ret_by_pred"]
+        sh = res["pred_shares"]
+        col_str = "PASS" if res["collapse_passed"] else "FAIL"
+        ic_str = (
+            f"{res['rank_ic_point']:+.4f} [{res['rank_ic_low']:+.4f}, {res['rank_ic_high']:+.4f}] ({res['rank_ic_n_dates']}d)"
+            if not np.isnan(res["rank_ic_point"])
+            else f"n/a ({res['rank_ic_n_dates']}d)"
+        )
+        q_str = (
+            f"{_fmt_pct(res['q_spread_point'])} [{_fmt_pct(res['q_spread_low'])}, {_fmt_pct(res['q_spread_high'])}] ({res['q_spread_n_dates']}d)"
+        )
         ci_str = (
-            f"{_fmt_pct(res['spread_point'])} "
-            f"[{_fmt_pct(res['spread_low'])}, {_fmt_pct(res['spread_high'])}]"
+            f"{_fmt_pct(res['spread_point'])} [{_fmt_pct(res['spread_low'])}, {_fmt_pct(res['spread_high'])}] ({res['spread_n_dates']}d)"
         )
         lines.append(
-            f"| {res['year']} | {res['n_test']} | {ce['accuracy']:.4f} | {ce['balanced_accuracy']:.4f} | "
+            f"| {res['year']} | {res['n_test']} | {sh['SELL']:.1%} | {sh['BUY']:.1%} | {col_str} | "
             f"{ce['macro_f1']:.4f} | {he['macro_f1']:.4f} | {res['ece_before']:.4f} | {res['ece_after']:.4f} | "
-            f"{_fmt_pct(float(m_ret['SELL']['mean_ret']))} | {_fmt_pct(float(m_ret['BUY']['mean_ret']))} | {ci_str} |"
+            f"{ic_str} | {q_str} | {ci_str} |"
         )
 
     lines.extend(["", "## Year-by-Year Notes", ""])
@@ -443,10 +587,12 @@ def evaluate_year(
     params_payload: dict[str, Any],
     class_weight: str | None = "balanced",
     calibrate_on_test: bool = False,
+    calibration_method: str | None = None,
     seed: int = settings.RANDOM_SEED,
     output_dir: Path | str = DEFAULT_OUTPUT_DIR,
 ) -> dict[str, Any]:
-    """Run train + isotonic calibration + OOS evaluation for a single test `year`."""
+    """Run train + calibration + OOS evaluation for a single test `year`."""
+    cal_method = (calibration_method or settings.SIGNAL_CALIBRATION).strip().lower()
     (X_tr, m_tr), (X_cal, m_cal), (X_te, m_te) = split_train_cal_test_by_year(X, meta, year)
 
     y_tr = m_tr["signal_class"].to_numpy(dtype=int)
@@ -464,18 +610,36 @@ def evaluate_year(
     )
     raw_proba_cal = predict_proba(model, X_cal)
     raw_proba_te = predict_proba(model, X_te)
+    train_priors = compute_class_priors(y_tr)
+    temperature = 1.0
 
-    if calibrate_on_test:
-        logger.warning(
-            "evaluate_year(%d): --calibrate-on-test enabled (LEAKY break-it mode)", year
-        )
-        calibrators = fit_calibrators(y_te, raw_proba_te)
+    if cal_method == "prior_temp":
+        if calibrate_on_test:
+            logger.warning(
+                "evaluate_year(%d): --calibrate-on-test enabled (LEAKY break-it mode)", year
+            )
+            temperature = fit_temperature(y_te, prior_correct(raw_proba_te, train_priors))
+        else:
+            temperature = fit_temperature(y_cal, prior_correct(raw_proba_cal, train_priors))
+        cal_proba_te = apply_temperature(prior_correct(raw_proba_te, train_priors), temperature)
+        y_pred_cal, _conf_cal, edge_cal = decide_signal(cal_proba_te, train_priors)
+    elif cal_method == "isotonic":
+        if calibrate_on_test:
+            logger.warning(
+                "evaluate_year(%d): --calibrate-on-test enabled (LEAKY break-it mode)", year
+            )
+            calibrators = fit_calibrators(y_te, raw_proba_te)
+        else:
+            calibrators = fit_calibrators(y_cal, raw_proba_cal)
+        cal_proba_te = apply_calibrators(calibrators, raw_proba_te)
+        y_pred_cal = np.argmax(cal_proba_te, axis=1).astype(int)
+        edge_cal = (cal_proba_te[:, 2] - cal_proba_te[:, 0]).astype(float)
     else:
-        calibrators = fit_calibrators(y_cal, raw_proba_cal)
+        raise ValueError(f"Unsupported calibration_method={cal_method!r}")
 
-    cal_proba_te = apply_calibrators(calibrators, raw_proba_te)
-
-    cal_eval = evaluate_predictions(y_te, cal_proba_te, fwd_ret=fwd_te, dates=dates_te)
+    cal_eval = evaluate_predictions(
+        y_te, cal_proba_te, fwd_ret=fwd_te, dates=dates_te, y_pred=y_pred_cal
+    )
     raw_eval = evaluate_predictions(y_te, raw_proba_te, fwd_ret=fwd_te, dates=dates_te)
     trend_eval = evaluate_predictions(y_te, baseline_trend_rule_proba(X_te), fwd_ret=fwd_te, dates=dates_te)
     _, prior_proba = baseline_prior_random(y_tr, len(y_te), seed=seed)
@@ -483,16 +647,30 @@ def evaluate_year(
     hold_eval = evaluate_predictions(y_te, baseline_always_hold_proba(len(y_te)), fwd_ret=fwd_te, dates=dates_te)
 
     ece_before = expected_calibration_error(y_te, raw_proba_te, n_bins=10)
-    ece_after = expected_calibration_error(y_te, cal_proba_te, n_bins=10)
-    rel_df = reliability_table(y_te, cal_proba_te, n_bins=10)
+    ece_after = expected_calibration_error(y_te, cal_proba_te, n_bins=10, y_pred=y_pred_cal)
+    rel_df = reliability_table(y_te, cal_proba_te, n_bins=10, y_pred=y_pred_cal)
 
-    buckets = _compute_confidence_buckets(y_te, cal_proba_te, fwd_te, dates_te)
+    buckets = _compute_confidence_buckets(y_te, cal_proba_te, fwd_te, dates_te, y_pred=y_pred_cal)
     spread_point, spread_low, spread_high, spread_n_dates = _compute_buy_sell_spread_ci(
         cal_eval["y_pred"], fwd_te, dates_te, seed=seed
     )
     raw_spread_point, raw_spread_low, raw_spread_high, raw_spread_n_dates = _compute_buy_sell_spread_ci(
         raw_eval["y_pred"], fwd_te, dates_te, seed=seed
     )
+    rank_ic_point, rank_ic_low, rank_ic_high, rank_ic_n_dates = _compute_rank_ic_ci(
+        edge_cal, fwd_te, dates_te, seed=seed
+    )
+    q_spread_point, q_spread_low, q_spread_high, q_spread_n_dates = _compute_quintile_spread_ci(
+        edge_cal, fwd_te, dates_te, seed=seed
+    )
+
+    pred_shares = {
+        "SELL": float(np.mean(y_pred_cal == 0)),
+        "HOLD": float(np.mean(y_pred_cal == 1)),
+        "BUY": float(np.mean(y_pred_cal == 2)),
+    }
+    min_share = float(settings.SIGNAL_MIN_PRED_SHARE)
+    collapse_passed = (pred_shares["SELL"] >= min_share) and (pred_shares["BUY"] >= min_share)
 
     interpretation = _interpret_result(
         spread_point=spread_point,
@@ -502,6 +680,14 @@ def evaluate_year(
         hold_macro_f1=hold_eval["macro_f1"],
         ece_before=ece_before,
         ece_after=ece_after,
+        calibration_method=cal_method,
+        collapse_passed=collapse_passed,
+        rank_ic_point=rank_ic_point,
+        rank_ic_low=rank_ic_low,
+        rank_ic_high=rank_ic_high,
+        q_spread_point=q_spread_point,
+        q_spread_low=q_spread_low,
+        q_spread_high=q_spread_high,
         calibrate_on_test=calibrate_on_test,
     )
 
@@ -512,6 +698,12 @@ def evaluate_year(
         "tune_end": params_payload.get("tune_end"),
         "seed": seed,
         "class_weight": class_weight if class_weight is not None else "None",
+        "calibration_method": cal_method,
+        "train_priors": train_priors.tolist(),
+        "temperature": float(temperature),
+        "pred_shares": pred_shares,
+        "min_pred_share": min_share,
+        "collapse_passed": collapse_passed,
         "calibrate_on_test": calibrate_on_test,
         "n_train": int(len(X_tr)),
         "train_start": str(min(tr_dates)),
@@ -541,6 +733,14 @@ def evaluate_year(
         "raw_spread_low": raw_spread_low,
         "raw_spread_high": raw_spread_high,
         "raw_spread_n_dates": raw_spread_n_dates,
+        "rank_ic_point": rank_ic_point,
+        "rank_ic_low": rank_ic_low,
+        "rank_ic_high": rank_ic_high,
+        "rank_ic_n_dates": rank_ic_n_dates,
+        "q_spread_point": q_spread_point,
+        "q_spread_low": q_spread_low,
+        "q_spread_high": q_spread_high,
+        "q_spread_n_dates": q_spread_n_dates,
         "interpretation": interpretation,
     }
 

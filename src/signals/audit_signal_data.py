@@ -7,6 +7,8 @@ Step 2.3-S0: Audit TimescaleDB tables needed for Step 2.3 trading signals & risk
   (b) daily_sentiment coverage: first/last date and share of symbol-days covered per year.
   (c) fundamentals: min/max updated_at and whether P/E is point-in-time.
   (d) fii_dii_flows: row count if the table exists, else "not loaded yet".
+  (e) fii_dii_flows coverage: min/max trade_date, rows per year, gaps > 5 trading days.
+  (f) per-year count of non-NaN fii_net_5d and dii_net_5d feature rows via build_signal_features.
 
 Writes reports/signals/data_audit.md.
 """
@@ -26,6 +28,9 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from config import settings
 from src.database.postgres import connection_scope
+from src.forecasting.dataset import load_index
+from src.signals.features_signal import build_signal_features
+from src.utils.calendar import is_nse_trading_day
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -231,12 +236,148 @@ def compute_sentiment_coverage(
     }
 
 
+def compute_flows_coverage(
+    flows_df: pd.DataFrame | None,
+    max_gap_trading_days: int = 5,
+) -> dict[str, Any]:
+    """
+    Compute fii_dii_flows min/max trade_date, rows per year (including 0-row gap years),
+    and gaps strictly exceeding `max_gap_trading_days` NSE trading days.
+    """
+    empty_yearly = pd.DataFrame(columns=["year", "row_count"])
+    if flows_df is None or flows_df.empty or "trade_date" not in flows_df.columns:
+        return {
+            "total_rows": 0,
+            "min_date": None,
+            "max_date": None,
+            "yearly": empty_yearly,
+            "gaps": [],
+        }
+
+    fl = flows_df.copy()
+    fl["trade_date"] = pd.to_datetime(fl["trade_date"], errors="coerce").dt.date
+    fl = fl[fl["trade_date"].notna()].sort_values("trade_date", kind="mergesort")
+    fl = fl.drop_duplicates(subset=["trade_date"], keep="last").reset_index(drop=True)
+    if fl.empty:
+        return {
+            "total_rows": 0,
+            "min_date": None,
+            "max_date": None,
+            "yearly": empty_yearly,
+            "gaps": [],
+        }
+
+    min_date: date = fl["trade_date"].iloc[0]
+    max_date: date = fl["trade_date"].iloc[-1]
+    fl["year"] = pd.to_datetime(fl["trade_date"]).dt.year.astype(int)
+
+    all_years = pd.DataFrame({"year": list(range(min_date.year, max_date.year + 1))})
+    counts = fl.groupby("year", sort=True).size().rename("row_count").reset_index()
+    yearly = all_years.merge(counts, on="year", how="left").fillna(0)
+    yearly["year"] = yearly["year"].astype(int)
+    yearly["row_count"] = yearly["row_count"].astype(int)
+
+    dates = fl["trade_date"].tolist()
+    gaps: list[dict[str, Any]] = []
+    for i in range(1, len(dates)):
+        d0, d1 = dates[i - 1], dates[i]
+        if (d1 - d0).days <= max_gap_trading_days:
+            continue
+        bdays = pd.date_range(d0, d1, freq="B").date
+        missing_td = [
+            d for d in bdays if d0 < d < d1 and is_nse_trading_day(d.isoformat())
+        ]
+        if len(missing_td) > max_gap_trading_days:
+            gaps.append(
+                {
+                    "prev_date": d0,
+                    "next_date": d1,
+                    "missing_trading_days": int(len(missing_td)),
+                    "calendar_days": int((d1 - d0).days),
+                }
+            )
+
+    return {
+        "total_rows": int(len(fl)),
+        "min_date": min_date,
+        "max_date": max_date,
+        "yearly": yearly,
+        "gaps": gaps,
+    }
+
+
+def compute_flow_feature_coverage(
+    ohlcv_df: pd.DataFrame,
+    flows_df: pd.DataFrame | None,
+    index_df: pd.DataFrame | None = None,
+    sentiment_df: pd.DataFrame | None = None,
+) -> dict[str, Any]:
+    """
+    Build the real 30-feature matrix via `build_signal_features` and count per-year
+    non-NaN `fii_net_5d` and `dii_net_5d` rows.
+    """
+    cols = ["year", "feature_rows", "fii_net_5d_non_nan", "dii_net_5d_non_nan", "fii_pct", "dii_pct"]
+    required_ohlcv = {"symbol", "open", "high", "low", "close", "volume"}
+    if (
+        ohlcv_df is None
+        or ohlcv_df.empty
+        or not required_ohlcv.issubset(ohlcv_df.columns)
+        or ("timestamp" not in ohlcv_df.columns and "trade_date" not in ohlcv_df.columns)
+    ):
+        return {"total_feature_rows": 0, "yearly": pd.DataFrame(columns=cols)}
+
+    panel = ohlcv_df.copy()
+    panel["symbol"] = panel["symbol"].astype(str).str.strip().str.upper()
+    if "trade_date" not in panel.columns:
+        ts = pd.to_datetime(panel["timestamp"], utc=True)
+        panel["trade_date"] = ts.dt.tz_convert("Asia/Kolkata").dt.date
+
+    panel_cols = ["symbol", "trade_date", "open", "high", "low", "close", "volume"]
+    if "vwap" in panel.columns:
+        panel_cols.append("vwap")
+
+    features = build_signal_features(
+        panel[panel_cols],
+        index_df=index_df,
+        flows_df=flows_df,
+        sentiment_df=sentiment_df,
+    )
+    if features.empty:
+        return {"total_feature_rows": 0, "yearly": pd.DataFrame(columns=cols)}
+
+    reset = features.reset_index()
+    reset["year"] = pd.to_datetime(reset["trade_date"]).dt.year.astype(int)
+    yearly = (
+        reset.groupby("year", sort=True)
+        .agg(
+            feature_rows=("fii_net_5d", "size"),
+            fii_net_5d_non_nan=("fii_net_5d", lambda s: int(s.notna().sum())),
+            dii_net_5d_non_nan=("dii_net_5d", lambda s: int(s.notna().sum())),
+        )
+        .reset_index()
+    )
+    yearly["fii_pct"] = np.where(
+        yearly["feature_rows"] > 0,
+        100.0 * yearly["fii_net_5d_non_nan"] / yearly["feature_rows"],
+        0.0,
+    )
+    yearly["dii_pct"] = np.where(
+        yearly["feature_rows"] > 0,
+        100.0 * yearly["dii_net_5d_non_nan"] / yearly["feature_rows"],
+        0.0,
+    )
+    return {
+        "total_feature_rows": int(len(reset)),
+        "yearly": yearly,
+    }
+
+
 def _query_audit_inputs(conn: Connection, symbols: list[str]) -> dict[str, Any]:
     """Read all required audit datasets from TimescaleDB within one connection."""
     ohlcv_rows = conn.execute(
         text(
             """
-            SELECT symbol, timestamp
+            SELECT symbol, timestamp, open, high, low, close, volume
             FROM ohlcv
             WHERE symbol = ANY(:symbols)
             ORDER BY symbol, timestamp
@@ -245,9 +386,9 @@ def _query_audit_inputs(conn: Connection, symbols: list[str]) -> dict[str, Any]:
         {"symbols": symbols},
     ).fetchall()
     ohlcv_df = (
-        pd.DataFrame(ohlcv_rows, columns=["symbol", "timestamp"])
+        pd.DataFrame(ohlcv_rows, columns=["symbol", "timestamp", "open", "high", "low", "close", "volume"])
         if ohlcv_rows
-        else pd.DataFrame(columns=["symbol", "timestamp"])
+        else pd.DataFrame(columns=["symbol", "timestamp", "open", "high", "low", "close", "volume"])
     )
 
     sent_rows = conn.execute(
@@ -288,12 +429,26 @@ def _query_audit_inputs(conn: Connection, symbols: list[str]) -> dict[str, Any]:
             "row_count": None,
             "status": "not loaded yet",
         }
+        flows_df = pd.DataFrame(columns=["trade_date", "fii_net", "dii_net"])
     else:
-        fii_count = conn.execute(text("SELECT COUNT(*) FROM fii_dii_flows")).scalar()
+        fii_rows = conn.execute(
+            text(
+                """
+                SELECT trade_date, fii_net, dii_net
+                FROM fii_dii_flows
+                ORDER BY trade_date
+                """
+            )
+        ).fetchall()
+        flows_df = (
+            pd.DataFrame(fii_rows, columns=["trade_date", "fii_net", "dii_net"])
+            if fii_rows
+            else pd.DataFrame(columns=["trade_date", "fii_net", "dii_net"])
+        )
         fii_dii_info = {
             "exists": True,
-            "row_count": int(fii_count or 0),
-            "status": f"{int(fii_count or 0)} rows",
+            "row_count": int(len(flows_df)),
+            "status": f"{int(len(flows_df))} rows",
         }
 
     return {
@@ -301,6 +456,7 @@ def _query_audit_inputs(conn: Connection, symbols: list[str]) -> dict[str, Any]:
         "sentiment_df": sentiment_df,
         "fundamentals": fundamentals_info,
         "fii_dii": fii_dii_info,
+        "flows_df": flows_df,
     }
 
 
@@ -311,6 +467,8 @@ def render_audit_markdown(
     fii_dii_info: dict[str, Any],
     horizon_days: int = settings.SIGNAL_HORIZON_DAYS,
     min_history_days: int = settings.RISK_MIN_HISTORY_DAYS,
+    flows_summary: dict[str, Any] | None = None,
+    flow_features_summary: dict[str, Any] | None = None,
 ) -> str:
     """Render the Step 2.3-S0 signal-data audit markdown report."""
     lines: list[str] = [
@@ -399,6 +557,65 @@ def render_audit_markdown(
         ]
     )
 
+    if flows_summary is not None:
+        lines.extend(
+            [
+                "",
+                "## (e) `fii_dii_flows` Coverage & Gaps",
+                "",
+                f"- **Total rows**: {flows_summary['total_rows']}",
+                f"- **Min `trade_date`**: `{flows_summary['min_date']}`",
+                f"- **Max `trade_date`**: `{flows_summary['max_date']}`",
+                "",
+                "| Year | Rows |",
+                "|---:|---:|",
+            ]
+        )
+        flows_yearly: pd.DataFrame = flows_summary["yearly"]
+        if flows_yearly.empty:
+            lines.append("| (none) | 0 |")
+        else:
+            for _, row in flows_yearly.iterrows():
+                lines.append(f"| {int(row['year'])} | {int(row['row_count'])} |")
+
+        gaps: list[dict[str, Any]] = flows_summary["gaps"]
+        lines.extend(["", f"- **Gaps > 5 trading days**: {len(gaps)}"])
+        if gaps:
+            lines.extend(
+                [
+                    "",
+                    "| Prev Date | Next Date | Missing Trading Days | Calendar Days |",
+                    "|---|---|---:|---:|",
+                ]
+            )
+            for g in gaps:
+                lines.append(
+                    f"| `{g['prev_date']}` | `{g['next_date']}` | {g['missing_trading_days']} | {g['calendar_days']} |"
+                )
+
+    if flow_features_summary is not None:
+        lines.extend(
+            [
+                "",
+                "## (f) `fii_net_5d` & `dii_net_5d` Feature Coverage (via `build_signal_features`)",
+                "",
+                f"- **Total feature rows (post tech warmup)**: {flow_features_summary['total_feature_rows']}",
+                "",
+                "| Year | Feature Rows | Non-NaN `fii_net_5d` | Non-NaN `dii_net_5d` | FII Coverage | DII Coverage |",
+                "|---:|---:|---:|---:|---:|---:|",
+            ]
+        )
+        ff_yearly: pd.DataFrame = flow_features_summary["yearly"]
+        if ff_yearly.empty:
+            lines.append("| (none) | 0 | 0 | 0 | 0.00% | 0.00% |")
+        else:
+            for _, row in ff_yearly.iterrows():
+                lines.append(
+                    f"| {int(row['year'])} | {int(row['feature_rows'])} | "
+                    f"{int(row['fii_net_5d_non_nan'])} | {int(row['dii_net_5d_non_nan'])} | "
+                    f"{float(row['fii_pct']):.2f}% | {float(row['dii_pct']):.2f}% |"
+                )
+
     return "\n".join(lines) + "\n"
 
 
@@ -418,6 +635,18 @@ def run_audit(output_path: Path = DEFAULT_AUDIT_REPORT) -> Path:
         ohlcv_summary["ohlcv_dates"],
         inputs["sentiment_df"],
     )
+    flows_df = inputs.get("flows_df")
+    flows_summary = compute_flows_coverage(flows_df)
+    try:
+        index_df = load_index()
+    except Exception as exc:
+        logger.warning("load_index failed during audit; proceeding without index_df: %s", exc)
+        index_df = None
+    flow_features_summary = compute_flow_feature_coverage(
+        inputs["ohlcv_df"],
+        flows_df,
+        index_df=index_df,
+    )
 
     report_md = render_audit_markdown(
         ohlcv_summary=ohlcv_summary,
@@ -426,6 +655,8 @@ def run_audit(output_path: Path = DEFAULT_AUDIT_REPORT) -> Path:
         fii_dii_info=inputs["fii_dii"],
         horizon_days=settings.SIGNAL_HORIZON_DAYS,
         min_history_days=settings.RISK_MIN_HISTORY_DAYS,
+        flows_summary=flows_summary,
+        flow_features_summary=flow_features_summary,
     )
 
     out = Path(output_path)

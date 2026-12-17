@@ -46,6 +46,9 @@ def save_signal_bundle(
     params: Mapping[str, Any],
     seed: int = settings.RANDOM_SEED,
     base_dir: Path | str = DEFAULT_SIGNALS_MODELS_DIR,
+    calibration_method: str = settings.SIGNAL_CALIBRATION,
+    train_priors: Sequence[float] | None = None,
+    temperature: float | None = None,
 ) -> Path:
     """
     Save LightGBM booster (`booster.txt`), `calibrators.pkl`, and `metadata.json`
@@ -66,7 +69,7 @@ def save_signal_bundle(
     with (version_dir / "calibrators.pkl").open("wb") as fh:
         pickle.dump(dict(calibrators), fh)
 
-    metadata = {
+    metadata: dict[str, Any] = {
         "version": clean_version,
         "model_name": settings.SIGNAL_MODEL_NAME,
         "saved_at_utc": datetime.now(timezone.utc).isoformat(),
@@ -75,7 +78,12 @@ def save_signal_bundle(
         "calib_date_range": _normalize_date_range(calib_date_range),
         "params": dict(params),
         "seed": int(seed),
+        "calibration_method": str(calibration_method),
     }
+    if train_priors is not None:
+        metadata["train_priors"] = [float(p) for p in train_priors]
+    if temperature is not None:
+        metadata["temperature"] = float(temperature)
     (version_dir / "metadata.json").write_text(
         json.dumps(metadata, indent=2, default=str) + "\n",
         encoding="utf-8",

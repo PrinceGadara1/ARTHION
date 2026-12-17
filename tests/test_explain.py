@@ -12,7 +12,9 @@ import pytest
 
 from config import settings
 from src.signals.explain import (
+    CALENDAR_FEATURES,
     FEATURE_PHRASES,
+    explain_context,
     explain_text,
     normalise_shap_values,
     phrase_for_feature,
@@ -92,7 +94,9 @@ def test_top_drivers_sorted_and_shares_sum_le_100() -> None:
     assert sum(shares) <= 100.0 + 1e-9
 
     all_drivers = top_drivers(shap_vals[0], X.iloc[0], predicted_class=2, k=len(SIGNAL_FEATURE_COLUMNS))
-    assert sum(d["share_pct"] for d in all_drivers) == pytest.approx(100.0, abs=1e-6)
+    assert all(d["feature"] not in CALENDAR_FEATURES for d in all_drivers)
+    excluded_pct, _ = explain_context(shap_vals[0], X.iloc[0], predicted_class=2)
+    assert sum(d["share_pct"] for d in all_drivers) + excluded_pct == pytest.approx(100.0, abs=1e-6)
 
     sentence = explain_text("BUY", drivers[:3])
     assert sentence.startswith("The model recommends BUY because ")
@@ -105,3 +109,51 @@ def test_wrong_column_order_raises() -> None:
     X_shuffled = X[shuffled_cols]
     with pytest.raises(ValueError, match="SIGNAL_FEATURE_COLUMNS"):
         shap_for_rows(model, X_shuffled)
+
+
+def test_nan_and_calendar_features_excluded_and_footnote_appended() -> None:
+    x_row = pd.Series({c: 0.1 for c in SIGNAL_FEATURE_COLUMNS})
+    x_row["dii_net_5d"] = float("nan")
+    x_row["sent_3d_mean"] = float("nan")
+    x_row["day_of_week"] = 2.0
+    x_row["month"] = 12.0
+
+    # Construct 3D SHAP where NaN (dii_net_5d) and calendar (month) dominate (>= 50% total |SHAP|)
+    shap_row = np.full((len(SIGNAL_FEATURE_COLUMNS), 3), 0.01, dtype=float)
+    dii_idx = SIGNAL_FEATURE_COLUMNS.index("dii_net_5d")
+    month_idx = SIGNAL_FEATURE_COLUMNS.index("month")
+    dow_idx = SIGNAL_FEATURE_COLUMNS.index("day_of_week")
+    ret_idx = SIGNAL_FEATURE_COLUMNS.index("ret_5d")
+    vol_idx = SIGNAL_FEATURE_COLUMNS.index("vol_20d")
+    rsi_idx = SIGNAL_FEATURE_COLUMNS.index("rsi_14")
+
+    shap_row[dii_idx, 2] = 0.50
+    shap_row[month_idx, 2] = 0.30
+    shap_row[dow_idx, 2] = 0.20
+    shap_row[ret_idx, 2] = 0.15
+    shap_row[vol_idx, 2] = 0.10
+    shap_row[rsi_idx, 2] = 0.08
+
+    drivers = top_drivers(shap_row, x_row, predicted_class=2, k=3)
+    driver_feats = [d["feature"] for d in drivers]
+    assert driver_feats == ["ret_5d", "vol_20d", "rsi_14"]
+    assert "dii_net_5d" not in driver_feats
+    assert "sent_3d_mean" not in driver_feats
+    assert "month" not in driver_feats
+    assert "day_of_week" not in driver_feats
+
+    # Share stays relative to all 30 features (sum < 100%)
+    total_abs = float(np.sum(np.abs(shap_row[:, 2])))
+    assert drivers[0]["share_pct"] == pytest.approx(100.0 * 0.15 / total_abs, abs=1e-6)
+
+    text = explain_text("BUY", drivers, shap_row=shap_row, x_row=x_row, predicted_class=2)
+    assert "of the model's reasoning rests on calendar or missing-data effects)" in text
+    assert text.count("FII/DII or news-sentiment inputs were unavailable for this date.") == 1
+
+
+def test_explanation_class_mismatch_raises() -> None:
+    x_row = pd.Series({c: 0.1 for c in SIGNAL_FEATURE_COLUMNS})
+    shap_row = np.full((len(SIGNAL_FEATURE_COLUMNS), 3), 0.01, dtype=float)
+    drivers = top_drivers(shap_row, x_row, predicted_class=1, k=3)
+    with pytest.raises(ValueError, match="does not match displayed signal"):
+        explain_text("BUY", drivers, shap_row=shap_row, x_row=x_row, predicted_class=1)

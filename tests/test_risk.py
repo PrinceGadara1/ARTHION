@@ -176,3 +176,32 @@ def test_rejects_non_trading_day() -> None:
     panel, index_df, sent_df = _make_synthetic_panel_and_index(n_days=265, end_date=date(2026, 12, 4))
     with pytest.raises(ValueError, match="non-trading day"):
         risk_scores_for_date("2026-12-06", panel, index_df, sent_df)
+
+
+def test_injected_3x_bar_marks_unknown_while_clean_series_unchanged() -> None:
+    ds = date(2026, 12, 4)
+    panel, index_df, sent_df = _make_synthetic_panel_and_index(n_days=265, end_date=ds)
+
+    clean_df = risk_scores_for_date(ds.isoformat(), panel, index_df, sent_df)
+    clean_full = clean_df.loc[clean_df["symbol"] == "FULL"].iloc[0]
+    assert np.isfinite(clean_full["risk_score"])
+    assert clean_full["risk_rating"] in ("Low", "Medium", "High")
+    assert clean_full["components_used"] != "suspect_data"
+
+    # Inject a 3x glitch bar 5 trading days before ds on the calm FULL series
+    glitch_panel = panel.copy()
+    full_dates = sorted(glitch_panel.loc["FULL"].index)
+    target_date = full_dates[-5]
+    glitch_panel.loc[("FULL", target_date), "close"] *= 3.0
+
+    guarded_df = risk_scores_for_date(ds.isoformat(), glitch_panel, index_df, sent_df)
+    guarded_full = guarded_df.loc[guarded_df["symbol"] == "FULL"].iloc[0]
+    assert np.isnan(guarded_full["risk_score"])
+    assert guarded_full["risk_rating"] == "Unknown"
+    assert guarded_full["components_used"] == "suspect_data"
+
+    # Clean sibling stock (if any) or clean re-evaluation remains unchanged
+    recheck_df = risk_scores_for_date(ds.isoformat(), panel, index_df, sent_df)
+    recheck_full = recheck_df.loc[recheck_df["symbol"] == "FULL"].iloc[0]
+    assert recheck_full["risk_score"] == pytest.approx(clean_full["risk_score"], abs=1e-12)
+    assert recheck_full["risk_rating"] == clean_full["risk_rating"]

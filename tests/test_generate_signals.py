@@ -160,8 +160,19 @@ def test_generate_for_date_end_to_end_and_idempotent(tmp_path: Path) -> None:
     prob_sums = df["p_sell"] + df["p_hold"] + df["p_buy"]
     assert np.allclose(prob_sums.to_numpy(dtype=float), 1.0, atol=1e-9)
 
-    max_probs = df[["p_sell", "p_hold", "p_buy"]].max(axis=1)
-    assert np.allclose(df["confidence"].to_numpy(dtype=float), max_probs.to_numpy(dtype=float), atol=1e-9)
+    prob_col_by_sig = {"SELL": "p_sell", "HOLD": "p_hold", "BUY": "p_buy"}
+    chosen_probs = np.array([df.loc[idx, prob_col_by_sig[df.loc[idx, "signal"]]] for idx in df.index], dtype=float)
+    assert np.allclose(df["confidence"].to_numpy(dtype=float), chosen_probs, atol=1e-9)
+
+    # Verify bundle metadata persists calibration_method, train_priors, and temperature
+    saved_metas = list(models_dir.glob("*/metadata.json"))
+    assert len(saved_metas) == 1
+    meta_json = json.loads(saved_metas[0].read_text(encoding="utf-8"))
+    assert meta_json["calibration_method"] == settings.SIGNAL_CALIBRATION
+    if settings.SIGNAL_CALIBRATION == "prior_temp":
+        assert len(meta_json["train_priors"]) == 3
+        assert np.isclose(sum(meta_json["train_priors"]), 1.0, atol=1e-9)
+        assert 0.5 <= float(meta_json["temperature"]) <= 5.0
 
     for row in df.to_dict(orient="records"):
         assert isinstance(row["drivers"], list) and len(row["drivers"]) == 3

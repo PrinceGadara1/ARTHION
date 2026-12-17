@@ -22,9 +22,17 @@ import pandas as pd
 from config import settings
 from src.database.data_store import DataStore
 from src.forecasting.dataset import load_index, load_panel
-from src.forecasting.predict_latest import is_nse_trading_day
 from src.forecasting.sentiment_features import load_daily_sentiment
-from src.signals.calibrate import apply_calibrators, fit_calibrators
+from src.utils.calendar import is_nse_trading_day
+from src.signals.calibrate import (
+    apply_calibrators,
+    apply_temperature,
+    compute_class_priors,
+    decide_signal,
+    fit_calibrators,
+    fit_temperature,
+    prior_correct,
+)
 from src.signals.explain import CLASS_NAMES, explain_text, shap_for_rows, top_drivers
 from src.signals.features_signal import SIGNAL_FEATURE_COLUMNS, build_signal_features
 from src.signals.labels import make_signal_labels
@@ -84,6 +92,11 @@ def _bundle_is_fresh(
         return False
     if meta.get("params") != expected_params:
         return False
+    if meta.get("calibration_method") != settings.SIGNAL_CALIBRATION:
+        return False
+    if settings.SIGNAL_CALIBRATION == "prior_temp":
+        if "train_priors" not in meta or "temperature" not in meta:
+            return False
 
     ref_str = (
         meta.get("calib_date_range", {}).get("end")
@@ -172,7 +185,21 @@ def _train_and_save_bundle(
         seed=seed,
     )
     raw_cal_proba = predict_proba(clf, X_cal)
-    calibrators = fit_calibrators(y_cal, raw_cal_proba)
+    cal_method = settings.SIGNAL_CALIBRATION
+    train_priors: list[float] | None = None
+    temperature: float | None = None
+
+    if cal_method == "prior_temp":
+        priors_arr = compute_class_priors(y_train)
+        train_priors = priors_arr.tolist()
+        temperature = float(fit_temperature(y_cal, prior_correct(raw_cal_proba, priors_arr)))
+        calibrators: dict[Any, Any] = {
+            "method": "prior_temp",
+            "train_priors": train_priors,
+            "temperature": temperature,
+        }
+    else:
+        calibrators = fit_calibrators(y_cal, raw_cal_proba)
 
     tr_dates = elig_trade_dates.loc[train_mask]
     cal_dates = elig_trade_dates.loc[cal_mask]
@@ -190,18 +217,28 @@ def _train_and_save_bundle(
         params=best_params,
         seed=seed,
         base_dir=models_dir,
+        calibration_method=cal_method,
+        train_priors=train_priors,
+        temperature=temperature,
     )
+    meta_out: dict[str, Any] = {
+        "version": version,
+        "feature_cols": list(SIGNAL_FEATURE_COLUMNS),
+        "train_date_range": {"start": train_range[0], "end": train_range[1]},
+        "calib_date_range": {"start": calib_range[0], "end": calib_range[1]},
+        "params": dict(best_params),
+        "seed": int(seed),
+        "calibration_method": cal_method,
+    }
+    if train_priors is not None:
+        meta_out["train_priors"] = train_priors
+    if temperature is not None:
+        meta_out["temperature"] = temperature
+
     return {
         "booster": clf.booster_,
         "calibrators": calibrators,
-        "metadata": {
-            "version": version,
-            "feature_cols": list(SIGNAL_FEATURE_COLUMNS),
-            "train_date_range": {"start": train_range[0], "end": train_range[1]},
-            "calib_date_range": {"start": calib_range[0], "end": calib_range[1]},
-            "params": dict(best_params),
-            "seed": int(seed),
-        },
+        "metadata": meta_out,
         "path": bundle_dir,
     }
 
@@ -314,13 +351,23 @@ def generate_for_date(
 
         booster = bundle["booster"]
         calibrators = bundle["calibrators"]
-        model_version = str(bundle["metadata"]["version"])
+        bundle_meta = bundle["metadata"]
+        model_version = str(bundle_meta["version"])
+        cal_method = str(bundle_meta.get("calibration_method", "isotonic"))
 
         raw_proba = np.asarray(booster.predict(X_ds[SIGNAL_FEATURE_COLUMNS]), dtype=float)
         if raw_proba.ndim == 1:
             raw_proba = raw_proba.reshape(-1, 3)
-        cal_proba = apply_calibrators(calibrators, raw_proba)
-        pred_classes = np.argmax(cal_proba, axis=1).astype(int)
+
+        if cal_method == "prior_temp":
+            priors = np.asarray(bundle_meta["train_priors"], dtype=float)
+            temp = float(bundle_meta["temperature"])
+            cal_proba = apply_temperature(prior_correct(raw_proba, priors), temp)
+            pred_classes, confidences, _ = decide_signal(cal_proba, priors)
+        else:
+            cal_proba = apply_calibrators(calibrators, raw_proba)
+            pred_classes = np.argmax(cal_proba, axis=1).astype(int)
+            confidences = cal_proba[np.arange(len(cal_proba)), pred_classes]
 
         risk_df = risk_scores_for_date(ds, panel_upto, index_upto, sent_upto)
         risk_lookup = risk_df.set_index("symbol").to_dict(orient="index")
@@ -333,14 +380,20 @@ def generate_for_date(
             cls_idx = int(pred_classes[i])
             sig_name = CLASS_NAMES[cls_idx]
             p_sell, p_hold, p_buy = (float(cal_proba[i, 0]), float(cal_proba[i, 1]), float(cal_proba[i, 2]))
-            confidence = float(cal_proba[i, cls_idx])
+            confidence = float(confidences[i])
 
             r_info = risk_lookup.get(sym, {})
             r_score = r_info.get("risk_score", float("nan"))
             r_rating = str(r_info.get("risk_rating", "Unknown"))
 
             drivers = top_drivers(shap_vals[i], X_ds.iloc[i], cls_idx, k=3)
-            explanation = explain_text(sig_name, drivers)
+            explanation = explain_text(
+                sig_name,
+                drivers,
+                shap_row=shap_vals[i],
+                x_row=X_ds.iloc[i],
+                predicted_class=cls_idx,
+            )
 
             rows.append(
                 {

@@ -19,8 +19,9 @@ import pandas as pd
 
 from config import settings
 from src.forecasting.dataset import load_index, load_panel, strip_ticker_suffix
-from src.forecasting.predict_latest import is_nse_trading_day
+from src.forecasting.features import MAX_ABS_DAILY_RETURN
 from src.forecasting.sentiment_features import load_daily_sentiment
+from src.utils.calendar import is_nse_trading_day
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -203,6 +204,31 @@ def _filter_upto_date(df: pd.DataFrame | None, cutoff: date) -> pd.DataFrame | N
     raise ValueError("DataFrame must contain 'trade_date' in index or columns")
 
 
+def _has_suspect_daily_return(
+    stock_ret: pd.Series,
+    index_ret: pd.Series,
+    max_abs_ret: float = MAX_ABS_DAILY_RETURN,
+) -> bool:
+    """
+    Return True if any |daily return| > `max_abs_ret` falls in the 30d vol window
+    or the 252d aligned beta window.
+    """
+    if stock_ret.empty:
+        return False
+
+    vol_window = stock_ret.iloc[-30:]
+    if (vol_window.abs() > max_abs_ret).any():
+        return True
+
+    if not index_ret.empty:
+        aligned = pd.concat({"stock": stock_ret, "index": index_ret}, axis=1).dropna()
+        beta_window = aligned["stock"].iloc[-252:]
+    else:
+        beta_window = stock_ret.iloc[-252:]
+
+    return bool((beta_window.abs() > max_abs_ret).any())
+
+
 def risk_scores_for_date(
     ds: str | date,
     panel: pd.DataFrame,
@@ -252,6 +278,7 @@ def risk_scores_for_date(
 
         n_days = len(close_s)
         stock_ret = close_s.pct_change().dropna()
+        suspect_data = _has_suspect_daily_return(stock_ret, index_ret)
 
         vol = realised_vol_30d(close_s)
         beta = beta_252d(stock_ret, index_ret)
@@ -271,7 +298,17 @@ def risk_scores_for_date(
         }
         tech_avail = sum(1 for k in TECH_COMPONENTS if k in norm_components)
 
-        if n_days < settings.RISK_MIN_HISTORY_DAYS or tech_avail < 3:
+        if suspect_data:
+            logger.warning(
+                "risk_scores_for_date(%s): %s flagged as suspect_data (|daily ret| > %.2f%% in 30d/252d window)",
+                ds_str,
+                sym,
+                MAX_ABS_DAILY_RETURN * 100.0,
+            )
+            risk_score = float("nan")
+            risk_rating = "Unknown"
+            used_str = "suspect_data"
+        elif n_days < settings.RISK_MIN_HISTORY_DAYS or tech_avail < 3:
             risk_score = float("nan")
             risk_rating = "Unknown"
             used_str = ""

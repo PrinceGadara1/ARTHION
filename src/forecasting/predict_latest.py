@@ -42,6 +42,7 @@ from src.forecasting.lstm_model import (
 from src.forecasting.metrics import directional_accuracy
 from src.forecasting.registry import DEFAULT_MODELS_DIR, save_model
 from src.forecasting.xgb_model import fit_xgb_pair
+from src.utils.calendar import is_nse_trading_day as _is_nse_trading_day
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -49,12 +50,7 @@ logger = get_logger(__name__)
 
 def is_nse_trading_day(ds: str) -> bool:
     """Return True if *ds* (YYYY-MM-DD) is a weekday and not in NSE_HOLIDAYS."""
-    d = date.fromisoformat(ds)
-    if d.weekday() >= 5:
-        return False
-    if ds in NSE_HOLIDAYS:
-        return False
-    return True
+    return _is_nse_trading_day(ds, holidays=NSE_HOLIDAYS)
 
 
 def _filter_panel_upto(df: pd.DataFrame, cutoff: date) -> pd.DataFrame:

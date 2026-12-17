@@ -66,10 +66,12 @@ def evaluate_predictions(
     *,
     fwd_ret: Sequence[float] | pd.Series | np.ndarray | None = None,
     dates: Sequence[Any] | pd.Series | pd.Index | None = None,
+    y_pred: Sequence[int] | np.ndarray | None = None,
 ) -> dict[str, Any]:
     """
     Compute per-class P/R/F1, macro-F1, balanced accuracy, accuracy, multi_logloss,
     counts + row-normalised 3x3 confusion matrix, and optional date-clustered mean_fwd_ret.
+    Uses `argmax(proba)` when `y_pred` is None.
     """
     yt = np.asarray(y_true, dtype=int)
     p = np.asarray(proba, dtype=float)
@@ -78,7 +80,12 @@ def evaluate_predictions(
     if len(yt) != len(p):
         raise ValueError(f"Length mismatch: len(y_true)={len(yt)} != len(proba)={len(p)}")
 
-    yp = np.argmax(p, axis=1).astype(int)
+    if y_pred is None:
+        yp = np.argmax(p, axis=1).astype(int)
+    else:
+        yp = np.asarray(y_pred, dtype=int)
+        if len(yp) != len(yt):
+            raise ValueError(f"Length mismatch: len(y_pred)={len(yp)} != len(y_true)={len(yt)}")
     prec, rec, f1, support = precision_recall_fscore_support(
         yt, yp, labels=CLASS_LABELS, zero_division=0
     )

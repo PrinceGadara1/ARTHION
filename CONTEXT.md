@@ -1,7 +1,7 @@
 # StockX — Project Context (read this first)
 
 ## Project
-NSE/BSE AI Stock Analysis Platform. Phase 1 (multi-DB storage + Airflow pipeline) and Phase 2 Steps 2.1–2.2 are DONE; now in Phase 2, Step 2.3 (Signals & risk).
+NSE/BSE AI Stock Analysis Platform. Phase 1 (multi-DB storage + Airflow pipeline) and Phase 2 Steps 2.1–2.3 are DONE; now in Phase 2, Step 2.4 (RAG + LLM).
 
 ## Rules for any AI working here
 - Read this file first. Open ONLY files named in the task.
@@ -71,10 +71,21 @@ SQLAlchemy (connection pool) is the Python interface to TimescaleDB. Alembic han
 - Checklist [x]: S0 setup+audit, S1 10y OHLCV+NIFTY backfill, S2 EDA+baselines, S3 features+targets, S4 walk-forward splits, S5 XGBoost, S6 LSTM dataset+scaler, S7 PriceLSTM, S8 sentiment+XGBoost, S9 aligned comparison+Top-10 sim, S10 `price_predictions` migration, registry & daily inference.
 
 ## Step 2.3 — Signals & risk (DONE)
-- Rules: `shift(-h)` for labels ONLY in `src/signals/labels.py`; embargo `>= SIGNAL_HORIZON_DAYS` between any train end and test start; no P/E or other fundamentals as training features; missing sentiment/flows stay NaN, never 0; flows for day `d` usable only from `d+1`; tuned only `<= SIGNAL_TUNE_END`, evaluated OOS after freezing `best_params.json`; every signal ships with confidence + risk rating + `SEBI_DISCLAIMER`; code in `src/signals/`, outputs in `reports/signals/`.
+- Rules: `shift(-h)` for labels ONLY in `src/signals/labels.py`; embargo `>= SIGNAL_HORIZON_DAYS` between any train end and test start; no P/E or other fundamentals as training features; missing sentiment/flows stay NaN, never 0; flows for day `d` usable only from `d+1`; tuned only `<= SIGNAL_TUNE_END`, evaluated OOS after freezing `best_params.json`; calibration (`SIGNAL_CALIBRATION='prior_temp'`) uses `prior_correct` (undo `class_weight='balanced'`) -> scalar `fit_temperature` (`T in [0.5, 5]`) -> `decide_signal` (`argmax(p_cal / priors)`, `confidence = p_cal[chosen]`, `edge = p_buy - p_sell`); explanations never cite NaN or calendar features (reported via footnote when >= 25% of `|SHAP|`); every signal ships with confidence + risk rating + `SEBI_DISCLAIMER`; code in `src/signals/`, outputs in `reports/signals/`.
 - TimescaleDB `fii_dii_flows`: `(trade_date DATE PK, fii_buy, fii_sell, fii_net, dii_buy, dii_sell, dii_net NUMERIC, source TEXT, loaded_at TIMESTAMPTZ)` (`trade_date + 1`); `DataStore.upsert_fii_dii` / `get_fii_dii`, `python main.py load-fii-dii [--file PATH]`.
 - TimescaleDB `trading_signals`: `(symbol TEXT, trade_date DATE, horizon_days INT, signal TEXT, confidence NUMERIC, p_sell, p_hold, p_buy NUMERIC, risk_score NUMERIC, risk_rating TEXT, drivers JSONB, explanation TEXT, model_version TEXT, created_at TIMESTAMPTZ)` PK `(symbol, trade_date, horizon_days)`; `DataStore.upsert_signals` / `get_latest_signals`, `python main.py generate-signals --ds YYYY-MM-DD [--retrain]`.
 - Interfaces: `SIGNAL_FEATURE_COLUMNS` (30, `src/signals/features_signal.py`); `src/signals/model_store.py` (`models/signals/<version>/`); `docs/STEP_2_3_SIGNALS.md`.
 - Checklist [x]: S0 setup+audit, S1 FII/DII loader, S2 30-feature vector, S3 labels & purged splits, S4 LightGBM baseline, S5 Optuna tuning, S6 calibration + OOS eval, S7 risk scorer, S8 SHAP explanations, S9 `trading_signals` + daily command, S10 docs & final check.
+- Checklist [x]: F1 history scan + flows coverage
+- Checklist [x]: F2 repair + risk guard (`TECHM` 4 glitches dropped via `repair_symbol`; `ONGC` 2026 `|beta| < 0.1` verified genuine vs `yfinance`, no repair needed)
+- Checklist [x]: F3 decision rule + calibration
+- Checklist [x]: F4 clean SHAP explanations
+- Checklist [x]: F5 no-torch signals import
 
-Next: Step 2.4 RAG + LLM
+## Step 2.4 — RAG + LLM (IN PROGRESS)
+- Rules: retrieval for day `ds` may only use articles with published_ist <= ds 15:30 IST; the LLM never invents numbers (every number in generated text must appear in the supplied context); the LLM never changes the quant signal (stance must echo trading_signals.signal); all LLM JSON is validated (pydantic + numeric grounding + citation check) BEFORE storage; failed validation => status='failed' and nothing is shown downstream; SEBI_DISCLAIMER is appended in code, never generated; tests use FakeLLMClient / EphemeralClient / a fake embedder — NO network and NO API key in tests; secrets only via .env (GEMINI_API_KEY); code in src/rag/, src/llm/, src/nifty/; outputs in reports/rag/ and reports/nifty/; no stretch goals.
+- Chroma: data/chroma/ (gitignored), collection `news_chunks`, cosine, ids `sha1(url)[:16]:{chunk_idx}`; metadata: url, source, published_ts (int UTC epoch), published_date (int YYYYMMDD), tickers_str ('|RELIANCE|TCS|'), tk_<SYMBOL>=True flags, finbert_score (float, omitted if unscored), chunk_index, n_chunks.
+- TimescaleDB new tables: stock_analysis (0007), macro_daily (0008), nifty_predictions (0009).
+- NIFTY timing contract: the prediction for trading day T is made 08:30 IST on T; Indian series use data <= previous trading day; US/commodity series use the latest session with calendar date < T.
+- S4 benchmark: `512/50` + `headline+summary` chosen (`MRR=0.638, R@1=0.533, R@5=0.700, R@10=0.783` on 30 queries; HTML-stripped corpus is <=128 tok/article so chunk sizes tie, and `headline+summary` edges `headline_only` on MRR/R@1 within the `0.08` noise band).
+- Checklist: [x] S0 setup+news audit, [x] S1 chunking, [x] S2 embeddings+Chroma, [x] S3 filtered search, [x] S4 retrieval benchmark, [x] S5 context builder, [ ] S6 LLM client+schema+validators, [ ] S7 analysis chain+cache+stock_analysis, [ ] S8 macro data+NIFTY features, [ ] S9 NIFTY XGBoost+nifty_predictions, [ ] S10 NIFTY narrative, [ ] S11 pipeline integration+docs

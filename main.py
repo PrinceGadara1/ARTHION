@@ -16,6 +16,7 @@ Also exposes database and pipeline sub-commands:
     python main.py predict-prices    — train final models & upsert next-day predictions (Step 2.2)
     python main.py load-fii-dii      — load FII/DII cash-market CSVs into TimescaleDB (Step 2.3)
     python main.py generate-signals  — generate daily trading signals & risk ratings (Step 2.3)
+    python main.py index-news        — embed & index Mongo news chunks into Chroma (Step 2.4)
 """
 
 import sys
@@ -183,6 +184,17 @@ def cmd_generate_signals():
     logger.info("########## generate-signals finished ##########")
 
 
+def cmd_index_news():
+    """Step 2.4: embed and index MongoDB news articles into ChromaDB."""
+    from src.rag.index_news import main as index_news_main
+
+    logger.info("########## index-news: embedding and indexing news chunks ##########")
+    rc = index_news_main(sys.argv[2:], prog="python main.py index-news")
+    if rc != 0:
+        sys.exit(rc)
+    logger.info("########## index-news finished ##########")
+
+
 _COMMANDS = {
     "load-db":           cmd_load_db,
     "init-db":           cmd_init_db,
@@ -194,6 +206,7 @@ _COMMANDS = {
     "predict-prices":    cmd_predict_prices,
     "load-fii-dii":      cmd_load_fii_dii,
     "generate-signals":  cmd_generate_signals,
+    "index-news":        cmd_index_news,
 }
 
 

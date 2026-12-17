@@ -388,6 +388,13 @@ OPTUNA_N_FOLDS            = int(os.getenv("OPTUNA_N_FOLDS", "3"))
 LGBM_NUM_THREADS          = int(os.getenv("LGBM_NUM_THREADS", "6"))
 SIGNAL_MODEL_NAME         = os.getenv("SIGNAL_MODEL_NAME", "lgbm_signal")
 SIGNAL_RETRAIN_MAX_AGE_DAYS = int(os.getenv("SIGNAL_RETRAIN_MAX_AGE_DAYS", "30"))
+SIGNAL_CALIBRATION        = os.getenv("SIGNAL_CALIBRATION", "prior_temp").strip().lower()
+SIGNAL_MIN_PRED_SHARE     = float(os.getenv("SIGNAL_MIN_PRED_SHARE", "0.03"))
+
+if SIGNAL_CALIBRATION not in ("prior_temp", "isotonic"):
+    raise ValueError(
+        f"Invalid SIGNAL_CALIBRATION={SIGNAL_CALIBRATION!r}; expected 'prior_temp' or 'isotonic'"
+    )
 
 _DEFAULT_RISK_WEIGHTS = {"vol": 0.30, "beta": 0.25, "mdd": 0.25, "neg_sent": 0.20}
 _raw_risk_weights = os.getenv("RISK_WEIGHTS", "").strip()
@@ -432,3 +439,34 @@ if SIGNAL_HORIZON_DAYS < 1 or SIGNAL_GAP_DAYS < SIGNAL_HORIZON_DAYS:
         f"Invalid signal config: SIGNAL_HORIZON_DAYS={SIGNAL_HORIZON_DAYS} must be >= 1 "
         f"and SIGNAL_GAP_DAYS={SIGNAL_GAP_DAYS} must be >= SIGNAL_HORIZON_DAYS"
     )
+
+# ---------------------------------------------------------------------------
+# Step 2.4 — RAG + LLM
+# ---------------------------------------------------------------------------
+EMBED_MODEL = os.getenv("EMBED_MODEL", "BAAI/bge-base-en-v1.5")
+# Do not mkdir CHROMA_DIR on import so Airflow / non-ML processes never fail on read-only paths.
+CHROMA_DIR = Path(os.getenv("CHROMA_DIR", str(DATA_DIR / "chroma")))
+CHROMA_COLLECTION = os.getenv("CHROMA_COLLECTION", "news_chunks")
+RAG_CHUNK_TOKENS = int(os.getenv("RAG_CHUNK_TOKENS", "512"))
+RAG_CHUNK_OVERLAP = int(os.getenv("RAG_CHUNK_OVERLAP", "50"))
+RAG_TOP_K = int(os.getenv("RAG_TOP_K", "10"))
+RAG_LOOKBACK_DAYS = int(os.getenv("RAG_LOOKBACK_DAYS", "14"))
+
+LLM_PROVIDER = os.getenv("LLM_PROVIDER", "gemini")
+LLM_MODEL = os.getenv("LLM_MODEL", "gemini-3.5-flash-lite")
+LLM_MAX_OUTPUT_TOKENS = int(os.getenv("LLM_MAX_OUTPUT_TOKENS", "700"))
+LLM_THINKING_LEVEL = os.getenv("LLM_THINKING_LEVEL", "minimal")
+LLM_CONTEXT_MAX_CHARS = int(os.getenv("LLM_CONTEXT_MAX_CHARS", "6000"))
+LLM_DAILY_MAX_CALLS = int(os.getenv("LLM_DAILY_MAX_CALLS", "150"))
+LLM_MIN_SECONDS_BETWEEN_CALLS = float(os.getenv("LLM_MIN_SECONDS_BETWEEN_CALLS", "7"))
+PROMPT_VERSION = os.getenv("PROMPT_VERSION", "v1")
+ANALYSIS_CACHE_TTL_DAYS = int(os.getenv("ANALYSIS_CACHE_TTL_DAYS", "7"))
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+
+# Conglomerate / group aliases for RAG query ticker expansion (Step 2.4-S3).
+# Every symbol here must exist in NIFTY_50_TICKERS (without .NS).
+GROUP_ALIASES: dict[str, list[str]] = {
+    "ADANI": ["ADANIENT", "ADANIPORTS"],
+    "TATA": ["TCS", "TATACONSUM", "TMPV", "TATASTEEL", "TITAN"],
+    "HDFC": ["HDFCBANK", "HDFCLIFE"],
+}

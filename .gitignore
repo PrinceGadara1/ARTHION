@@ -37,6 +37,7 @@ data/raw/*
 data/processed/*
 data/snapshots/*
 data/staging/*
+data/chroma/
 
 # Keep empty data directories in Git
 !data/raw/.gitkeep

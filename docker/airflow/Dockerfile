@@ -19,6 +19,8 @@ RUN pip install --no-cache-dir -r /tmp/requirements.txt && \
         lightgbm \
         optuna \
         shap \
+        vaderSentiment \
+        matplotlib \
         chromadb==1.5.9 \
         sentence-transformers==6.3.0 \
         google-genai==3.9.0 \

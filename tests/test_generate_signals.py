@@ -216,6 +216,7 @@ def test_generate_for_date_rejects_sunday_and_missing_params(tmp_path: Path) -> 
 @pytest.mark.integration
 def test_datastore_upsert_and_get_latest_signals_roundtrip() -> None:
     from sqlalchemy import text
+    from sqlalchemy.exc import OperationalError
     from src.database.data_store import DataStore
 
     test_sym = "__SIGTEST__"
@@ -239,7 +240,18 @@ def test_datastore_upsert_and_get_latest_signals_roundtrip() -> None:
         ]
     )
 
-    with DataStore() as store:
+    try:
+        store = DataStore()
+    except (OperationalError, OSError) as exc:
+        pytest.skip(f"Database unreachable: {exc}")
+
+    with store:
+        try:
+            with store._engine.connect() as conn:
+                conn.execute(text("SELECT 1"))
+        except (OperationalError, OSError) as exc:
+            pytest.skip(f"Database unreachable: {exc}")
+
         try:
             n1 = store.upsert_signals(sample)
             n2 = store.upsert_signals(sample)

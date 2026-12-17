@@ -16,9 +16,12 @@ from __future__ import annotations
 
 import argparse
 from datetime import date
+import os
+from pathlib import Path
 import sys
+import tempfile
 import time
-from typing import Any
+from typing import Any, Callable
 
 import pandas as pd
 import yfinance as yf
@@ -141,6 +144,117 @@ def map_index_to_csv_df(raw_df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+def _read_existing_index_csv(csv_path: Path) -> pd.DataFrame:
+    """Read an existing nifty50_index.csv into normalized (trade_date, close) rows."""
+    if not csv_path.exists() or csv_path.stat().st_size == 0:
+        return pd.DataFrame(columns=["trade_date", "close"])
+
+    existing_raw = pd.read_csv(csv_path)
+    if existing_raw.empty:
+        return pd.DataFrame(columns=["trade_date", "close"])
+
+    existing = pd.DataFrame(
+        {
+            "trade_date": pd.to_datetime(existing_raw["trade_date"]).dt.date,
+            "close": pd.to_numeric(existing_raw["close"], errors="coerce").astype(float),
+        }
+    )
+    existing = existing.dropna(subset=["trade_date", "close"])
+    existing = existing.drop_duplicates(subset=["trade_date"], keep="last")
+    return existing.sort_values("trade_date", kind="mergesort").reset_index(drop=True)
+
+
+def _merge_index_frames(new_df: pd.DataFrame, csv_path: Path) -> pd.DataFrame:
+    """Merge new index rows into existing CSV rows, keeping newest per trade_date."""
+    existing_df = _read_existing_index_csv(csv_path)
+    if existing_df.empty:
+        merged = new_df.copy()
+    else:
+        merged = pd.concat([existing_df, new_df], ignore_index=True)
+
+    merged = merged.drop_duplicates(subset=["trade_date"], keep="last")
+    merged = merged.sort_values("trade_date", kind="mergesort").reset_index(drop=True)
+
+    if len(merged) < len(existing_df):
+        raise RuntimeError(
+            f"Refusing to shorten {csv_path}: {len(existing_df)} -> {len(merged)} rows"
+        )
+    return merged
+
+
+def _atomic_write_csv(df: pd.DataFrame, csv_path: Path) -> None:
+    """Write DataFrame to csv_path atomically via a same-directory temp file."""
+    csv_path.parent.mkdir(parents=True, exist_ok=True)
+    mode = (csv_path.stat().st_mode & 0o777) if csv_path.exists() else 0o644
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{csv_path.name}.",
+        suffix=".tmp",
+        dir=str(csv_path.parent),
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            df.to_csv(handle, index=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, csv_path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def refresh_index_csv(
+    ds: str,
+    period: str = "1mo",
+    *,
+    csv_path: Path | None = None,
+    fetcher: Callable[[str, str], pd.DataFrame | None] | None = None,
+) -> dict[str, Any]:
+    """
+    Fetch NIFTY_INDEX_TICKER for ``period``, merge into nifty50_index.csv
+    (deduping on trade_date, keeping newest), require a bar for ``ds``,
+    and write atomically. Never shortens existing history; leaves the file
+    untouched and raises on fetch or validation failure.
+    """
+    required_date = date.fromisoformat(ds)
+    index_ticker = settings.NIFTY_INDEX_TICKER
+    target_path = csv_path or (settings.PROCESSED_DATA_DIR / "nifty50_index.csv")
+    fetch_fn = fetcher or fetch_yfinance_history
+
+    raw_index = fetch_fn(index_ticker, period=period)
+    if raw_index is None:
+        raise RuntimeError(f"Failed to fetch index history for {index_ticker} (period={period})")
+
+    new_df = map_index_to_csv_df(raw_index)
+    if new_df.empty:
+        raise ValueError(f"Mapped index DataFrame is empty for {index_ticker} (period={period})")
+
+    merged = _merge_index_frames(new_df, target_path)
+    if required_date not in set(merged["trade_date"]):
+        raise ValueError(
+            f"Index data for {index_ticker} missing required bar for {required_date.isoformat()}"
+        )
+
+    _atomic_write_csv(merged, target_path)
+    logger.info(
+        "%-14s refreshed ds=%s rows=%5d range=%s..%s saved=%s",
+        index_ticker,
+        ds,
+        len(merged),
+        merged["trade_date"].min(),
+        merged["trade_date"].max(),
+        target_path,
+    )
+    return {
+        "ds": ds,
+        "ticker": index_ticker,
+        "rows": len(merged),
+        "last_date": merged["trade_date"].max().isoformat(),
+        "path": str(target_path),
+    }
+
+
 def fetch_yfinance_history(
     ticker: str,
     period: str = settings.BACKFILL_PERIOD,
@@ -243,7 +357,7 @@ def backfill_all(
             if sleep_seconds > 0 and idx < len(tickers) - 1:
                 time.sleep(sleep_seconds)
 
-        # Fetch and save NIFTY benchmark index
+        # Fetch and save NIFTY benchmark index (merge so short --period never drops history)
         index_ticker = settings.NIFTY_INDEX_TICKER
         index_csv_path = settings.PROCESSED_DATA_DIR / "nifty50_index.csv"
         raw_index = fetch_yfinance_history(index_ticker, period=period)
@@ -254,15 +368,15 @@ def backfill_all(
                 index_df = map_index_to_csv_df(raw_index)
                 if index_df.empty:
                     raise ValueError("Mapped index DataFrame is empty")
-                first_idx_d = index_df["trade_date"].min()
-                last_idx_d = index_df["trade_date"].max()
+                merged_index = _merge_index_frames(index_df, index_csv_path)
+                first_idx_d = merged_index["trade_date"].min()
+                last_idx_d = merged_index["trade_date"].max()
                 if not dry_run:
-                    index_csv_path.parent.mkdir(parents=True, exist_ok=True)
-                    index_df.to_csv(index_csv_path, index=False)
+                    _atomic_write_csv(merged_index, index_csv_path)
                 logger.info(
                     "%-14s rows=%5d  range=%s..%s  saved=%s",
                     index_ticker,
-                    len(index_df),
+                    len(merged_index),
                     first_idx_d,
                     last_idx_d,
                     "skipped (dry-run)" if dry_run else str(index_csv_path),

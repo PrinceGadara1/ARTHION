@@ -7,16 +7,20 @@ Offline unit tests using synthetic DataFrames for Step 2.2-S1 backfill mapping.
 from __future__ import annotations
 
 from datetime import date
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from config import settings
 from src.data_ingestion.backfill_history import (
     IST_TZ,
     OHLCV_COLUMNS,
+    backfill_all,
     map_index_to_csv_df,
     map_yfinance_to_ohlcv,
+    refresh_index_csv,
 )
 from src.data_ingestion.ticker_matcher import extract_tickers
 
@@ -129,3 +133,112 @@ def test_tmpv_settings_and_ticker_matcher():
     assert extract_tickers("Tata Motors Passenger Vehicles shares rally") == ["TMPV"]
     assert extract_tickers("TMPV reports Q2 results") == ["TMPV"]
     assert extract_tickers("Tata Motors CV unit TMCV hits upper circuit") == ["TMPV"]
+
+
+def _make_raw_index_df(dates_and_closes: list[tuple[str, float]]) -> pd.DataFrame:
+    idx = pd.DatetimeIndex(
+        [pd.Timestamp(f"{d} 00:00:00", tz="Asia/Kolkata") for d, _ in dates_and_closes],
+        name="Date",
+    )
+    closes = [c for _, c in dates_and_closes]
+    return pd.DataFrame(
+        {
+            "Open": closes,
+            "High": closes,
+            "Low": closes,
+            "Close": closes,
+            "Adj Close": closes,
+            "Volume": [0] * len(closes),
+        },
+        index=idx,
+    )
+
+
+def test_refresh_index_csv_merges_keeps_old_rows_and_is_idempotent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    csv_path = tmp_path / "nifty50_index.csv"
+    pd.DataFrame(
+        [
+            {"trade_date": "2026-11-02", "close": 24000.0},
+            {"trade_date": "2026-11-03", "close": 24100.0},
+            {"trade_date": "2026-11-04", "close": 24200.0},
+        ]
+    ).to_csv(csv_path, index=False)
+
+    def fake_fetcher(ticker: str, period: str = "1mo") -> pd.DataFrame:
+        assert ticker == settings.NIFTY_INDEX_TICKER
+        assert period == "1mo"
+        return _make_raw_index_df([("2026-11-04", 24250.0), ("2026-11-05", 24300.0)])
+
+    monkeypatch.setattr("src.data_ingestion.backfill_history.fetch_yfinance_history", fake_fetcher)
+
+    res1 = refresh_index_csv("2026-11-05", csv_path=csv_path)
+    assert res1["rows"] == 4
+    first_bytes = csv_path.read_text(encoding="utf-8")
+
+    got = pd.read_csv(csv_path)
+    assert list(got["trade_date"]) == ["2026-11-02", "2026-11-03", "2026-11-04", "2026-11-05"]
+    assert list(got["close"]) == [24000.0, 24100.0, 24250.0, 24300.0]
+
+    res2 = refresh_index_csv("2026-11-05", csv_path=csv_path)
+    assert res2["rows"] == 4
+    assert csv_path.read_text(encoding="utf-8") == first_bytes
+
+
+def test_refresh_index_csv_failure_and_missing_bar_leave_file_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    csv_path = tmp_path / "nifty50_index.csv"
+    pd.DataFrame(
+        [
+            {"trade_date": "2026-11-02", "close": 24000.0},
+            {"trade_date": "2026-11-03", "close": 24100.0},
+        ]
+    ).to_csv(csv_path, index=False)
+    before = csv_path.read_text(encoding="utf-8")
+
+    monkeypatch.setattr(
+        "src.data_ingestion.backfill_history.fetch_yfinance_history",
+        lambda _ticker, period="1mo": None,
+    )
+    with pytest.raises(RuntimeError, match="Failed to fetch"):
+        refresh_index_csv("2026-11-03", csv_path=csv_path)
+    assert csv_path.read_text(encoding="utf-8") == before
+
+    monkeypatch.setattr(
+        "src.data_ingestion.backfill_history.fetch_yfinance_history",
+        lambda _ticker, period="1mo": _make_raw_index_df([("2026-11-03", 24150.0)]),
+    )
+    with pytest.raises(ValueError, match="missing required bar"):
+        refresh_index_csv("2026-11-04", csv_path=csv_path)
+    assert csv_path.read_text(encoding="utf-8") == before
+
+
+def test_backfill_all_short_period_merges_existing_index_csv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "PROCESSED_DATA_DIR", tmp_path)
+    csv_path = tmp_path / "nifty50_index.csv"
+    pd.DataFrame(
+        [
+            {"trade_date": "2026-10-01", "close": 23500.0},
+            {"trade_date": "2026-10-02", "close": 23600.0},
+        ]
+    ).to_csv(csv_path, index=False)
+
+    monkeypatch.setattr(settings, "NIFTY_50_TICKERS", [])
+    monkeypatch.setattr(
+        "src.data_ingestion.backfill_history.fetch_yfinance_history",
+        lambda _ticker, period="5d": _make_raw_index_df([("2026-11-05", 24300.0)]),
+    )
+
+    summary = backfill_all(period="5d", dry_run=True, tickers=[], sleep_seconds=0)
+    assert summary["failed_tickers"] == []
+    assert len(pd.read_csv(csv_path)) == 2
+
+    summary = backfill_all(period="5d", dry_run=False, tickers=[], sleep_seconds=0)
+    assert summary["failed_tickers"] == []
+    got = pd.read_csv(csv_path)
+    assert list(got["trade_date"]) == ["2026-10-01", "2026-10-02", "2026-11-05"]
+    assert list(got["close"]) == [23500.0, 23600.0, 24300.0]

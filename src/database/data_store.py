@@ -7,6 +7,7 @@ MongoDB (news articles), and Redis (price cache).
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import date, datetime, timezone
 from typing import Any
 
@@ -21,6 +22,7 @@ from sqlalchemy import (
     Numeric,
     String,
     Table,
+    or_,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, insert as pg_insert
@@ -219,6 +221,7 @@ class DataStore:
         index_elements: list[str],
         update_cols: list[str] | None,
         chunk_size: int,
+        conflict_where: Callable[[Any], Any] | None = None,
     ) -> int:
         """
         Execute chunked PostgreSQL INSERT with ON CONFLICT DO NOTHING or DO UPDATE.
@@ -229,10 +232,13 @@ class DataStore:
                 chunk = records[i : i + chunk_size]
                 stmt = pg_insert(table).values(chunk)
                 if update_cols is not None:
-                    stmt = stmt.on_conflict_do_update(
-                        index_elements=index_elements,
-                        set_={col: getattr(stmt.excluded, col) for col in update_cols},
-                    )
+                    on_conflict_kwargs: dict[str, Any] = {
+                        "index_elements": index_elements,
+                        "set_": {col: getattr(stmt.excluded, col) for col in update_cols},
+                    }
+                    if conflict_where is not None:
+                        on_conflict_kwargs["where"] = conflict_where(stmt)
+                    stmt = stmt.on_conflict_do_update(**on_conflict_kwargs)
                 else:
                     stmt = stmt.on_conflict_do_nothing(index_elements=index_elements)
                 res = conn.execute(stmt)
@@ -1138,7 +1144,9 @@ class DataStore:
     ) -> int:
         """
         Upsert one or more stock_analysis rows into TimescaleDB.
-        Uses ON CONFLICT (symbol, trade_date, prompt_version) DO UPDATE.
+        Uses ON CONFLICT (symbol, trade_date, prompt_version) DO UPDATE while
+        protecting existing status='ok' rows from being overwritten by non-ok
+        (failed/skipped) rows.
         """
         if row is None:
             return 0
@@ -1176,7 +1184,7 @@ class DataStore:
             "errors",
             "created_at",
         ]
-        records: list[dict[str, Any]] = []
+        deduped: dict[tuple[str, Any, str], dict[str, Any]] = {}
         for raw in raw_records:
             for req in ("symbol", "trade_date", "prompt_version", "status"):
                 if req not in raw or raw[req] is None:
@@ -1201,8 +1209,13 @@ class DataStore:
             for k, v in rec.items():
                 if not isinstance(v, (list, dict)) and pd.isna(v):
                     rec[k] = None
-            records.append(rec)
 
+            key = (rec["symbol"], rec["trade_date"], rec["prompt_version"])
+            existing = deduped.get(key)
+            if existing is None or existing["status"] != "ok" or rec["status"] == "ok":
+                deduped[key] = rec
+
+        records = list(deduped.values())
         update_cols = [c for c in cols if c not in ("symbol", "trade_date", "prompt_version")]
         total_written = self._execute_chunked_pg_write(
             table=self._stock_analysis_table,
@@ -1210,6 +1223,10 @@ class DataStore:
             index_elements=["symbol", "trade_date", "prompt_version"],
             update_cols=update_cols,
             chunk_size=1000,
+            conflict_where=lambda stmt: or_(
+                self._stock_analysis_table.c.status != "ok",
+                stmt.excluded.status == "ok",
+            ),
         )
         logger.info(
             "upsert_analysis: wrote %d rows out of %d attempted",
@@ -1218,20 +1235,30 @@ class DataStore:
         )
         return total_written
 
-    def get_latest_analysis(self, symbol: str | None = None) -> pd.DataFrame:
+    def _query_latest_analysis(
+        self,
+        symbol: str | None = None,
+        *,
+        status: str | None = None,
+    ) -> pd.DataFrame:
         """
-        Fetch the latest trade_date stock_analysis row per symbol from TimescaleDB,
-        optionally filtered by symbol.
+        Query the latest stock_analysis row per symbol (newest trade_date, then
+        newest created_at), optionally filtered by symbol and/or status.
         """
-        where_sql = ""
+        conditions: list[str] = []
         params: dict[str, Any] = {}
         if symbol is not None and symbol.strip():
             clean_sym = symbol.strip().upper()
             if clean_sym.endswith((".NS", ".BO")):
                 clean_sym = clean_sym[:-3]
-            where_sql = "WHERE symbol = :symbol"
+            conditions.append("symbol = :symbol")
             params["symbol"] = clean_sym
 
+        if status is not None:
+            conditions.append("status = :status")
+            params["status"] = status
+
+        where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
         stmt = text(
             f"""
             SELECT DISTINCT ON (symbol)
@@ -1262,6 +1289,20 @@ class DataStore:
         with self._engine.connect() as conn:
             df = pd.read_sql(stmt, conn, params=params)
         return df
+
+    def get_latest_analysis(self, symbol: str | None = None) -> pd.DataFrame:
+        """
+        Fetch the latest trade_date stock_analysis row per symbol regardless of
+        status (for status-agnostic inspection), optionally filtered by symbol.
+        """
+        return self._query_latest_analysis(symbol=symbol)
+
+    def get_latest_ok_analysis(self, symbol: str | None = None) -> pd.DataFrame:
+        """
+        Fetch the latest valid (status='ok') stock_analysis row per symbol,
+        ordered by newest trade_date then newest created_at.
+        """
+        return self._query_latest_analysis(symbol=symbol, status="ok")
 
     # -------------------------------------------------------------------------
     # Macro Daily Series (Step 2.4-S8, TimescaleDB)

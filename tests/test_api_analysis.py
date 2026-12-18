@@ -44,6 +44,18 @@ class _FakeAnalysisStore:
         key = str(symbol).upper() if symbol else ""
         return self._analysis.get(key, pd.DataFrame())
 
+    def get_latest_ok_analysis(self, symbol: str | None = None) -> pd.DataFrame:
+        df = self.get_latest_analysis(symbol)
+        if df.empty or "status" not in df.columns:
+            return pd.DataFrame()
+        ok_df = df[df["status"].astype(str).str.lower() == "ok"]
+        if ok_df.empty:
+            return pd.DataFrame()
+        sort_cols = [c for c in ("trade_date", "created_at") if c in ok_df.columns]
+        if sort_cols:
+            ok_df = ok_df.sort_values(sort_cols, ascending=False)
+        return ok_df.head(1).reset_index(drop=True)
+
     def upsert_analysis(self, row: dict) -> int:
         sym = str(row["symbol"]).upper()
         self._analysis[sym] = pd.DataFrame([row])

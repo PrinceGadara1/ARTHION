@@ -18,11 +18,32 @@ import importlib
 import os
 from unittest.mock import patch
 
+import pymongo.uri_parser
 import pytest
 from dotenv import load_dotenv
 
 import config.settings as settings
 from config.settings import require_secrets
+
+
+_MONGO_ENV_KEYS = ("MONGO_USER", "MONGO_PASSWORD", "MONGO_HOST", "MONGO_PORT", "MONGO_URI", "MONGO_DB")
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _restore_settings_module():
+    """Reload config.settings once this module finishes so other test modules see clean defaults."""
+    yield
+    importlib.reload(settings)
+
+
+def _reload_with_mongo_env(monkeypatch, overrides: dict[str, str]):
+    """Clear Mongo env vars, apply overrides, suppress .env reload, and reload settings."""
+    for key in _MONGO_ENV_KEYS:
+        monkeypatch.delenv(key, raising=False)
+    for key, value in overrides.items():
+        monkeypatch.setenv(key, value)
+    with patch("dotenv.load_dotenv", return_value=True):
+        return importlib.reload(settings)
 
 
 # ---------------------------------------------------------------------------
@@ -38,7 +59,7 @@ def test_host_defaults_load(monkeypatch):
     # Remove env overrides to test baseline fallback defaults
     env_keys_to_clear = [
         "POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD",
-        "MONGO_URI", "MONGO_DB",
+        *_MONGO_ENV_KEYS,
         "REDIS_HOST", "REDIS_PORT", "REDIS_DB", "REDIS_PASSWORD",
         "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID",
         "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_ALERT_TO",
@@ -60,6 +81,10 @@ def test_host_defaults_load(monkeypatch):
     assert reloaded.get_sqlalchemy_url() == "postgresql+psycopg2://stockx_user:changeme@localhost:5433/stockx"
 
     # MongoDB defaults (host port 27018 per docker-compose mapping)
+    assert reloaded.MONGO_USER == "stockx_user"
+    assert reloaded.MONGO_PASSWORD == "changeme"
+    assert reloaded.MONGO_HOST == "localhost"
+    assert reloaded.MONGO_PORT == 27018
     assert reloaded.MONGO_URI == "mongodb://stockx_user:changeme@localhost:27018"
     assert reloaded.MONGO_DB == "stockx"
 
@@ -94,17 +119,163 @@ def test_container_configuration_via_env(monkeypatch):
     monkeypatch.setenv("POSTGRES_DB", "stockx_prod")
     monkeypatch.setenv("POSTGRES_USER", "prod_user")
     monkeypatch.setenv("POSTGRES_PASSWORD", "secret123")
-    monkeypatch.setenv("MONGO_URI", "mongodb://prod_user:secret123@mongo:27017")
     monkeypatch.setenv("REDIS_HOST", "redis")
     monkeypatch.setenv("REDIS_PORT", "6379")
 
-    reloaded = importlib.reload(settings)
+    reloaded = _reload_with_mongo_env(
+        monkeypatch,
+        {
+            "MONGO_USER": "prod_user",
+            "MONGO_PASSWORD": "secret123",
+            "MONGO_HOST": "mongo",
+            "MONGO_PORT": "27017",
+        },
+    )
 
     assert reloaded.POSTGRES_HOST == "timescaledb"
     assert reloaded.POSTGRES_PORT == 5432
     assert reloaded.get_sqlalchemy_url() == "postgresql+psycopg2://prod_user:secret123@timescaledb:5432/stockx_prod"
+    assert reloaded.MONGO_HOST == "mongo"
+    assert reloaded.MONGO_PORT == 27017
     assert reloaded.MONGO_URI == "mongodb://prod_user:secret123@mongo:27017"
     assert reloaded.REDIS_HOST == "redis"
+
+
+# ---------------------------------------------------------------------------
+# Test: MongoDB URI derivation, encoding, overrides, rewriting, and validation
+# ---------------------------------------------------------------------------
+
+def test_mongo_uri_derived_from_components(monkeypatch):
+    """When MONGO_URI is unset, derive it from MONGO_USER/PASSWORD/HOST/PORT."""
+    reloaded = _reload_with_mongo_env(
+        monkeypatch,
+        {
+            "MONGO_USER": "compose_user",
+            "MONGO_PASSWORD": "compose_password",
+            "MONGO_HOST": "db.internal",
+            "MONGO_PORT": "27019",
+        },
+    )
+
+    assert reloaded.MONGO_URI == "mongodb://compose_user:compose_password@db.internal:27019"
+    assert reloaded.MONGO_USER == "compose_user"
+    assert reloaded.MONGO_PASSWORD == "compose_password"
+    assert reloaded.MONGO_HOST == "db.internal"
+    assert reloaded.MONGO_PORT == 27019
+
+
+def test_mongo_uri_url_encodes_special_characters(monkeypatch):
+    """Special characters in MONGO_USER and MONGO_PASSWORD must be percent-encoded."""
+    raw_user = "user@corp"
+    raw_password = "p@ss:w/rd+1 2%#?&="
+    reloaded = _reload_with_mongo_env(
+        monkeypatch,
+        {
+            "MONGO_USER": raw_user,
+            "MONGO_PASSWORD": raw_password,
+            "MONGO_HOST": "localhost",
+            "MONGO_PORT": "27018",
+        },
+    )
+
+    assert reloaded.MONGO_URI == (
+        "mongodb://user%40corp:p%40ss%3Aw%2Frd%2B1%202%25%23%3F%26%3D@localhost:27018"
+    )
+    parsed = pymongo.uri_parser.parse_uri(reloaded.MONGO_URI)
+    assert parsed["username"] == raw_user
+    assert parsed["password"] == raw_password
+
+
+def test_mongo_uri_explicit_override(monkeypatch):
+    """Explicit MONGO_URI overrides (e.g. Atlas SRV) must work intact."""
+    atlas_uri = "mongodb+srv://atlas_user:atlas%40pass@cluster0.example.mongodb.net/stockx?retryWrites=true"
+    reloaded = _reload_with_mongo_env(monkeypatch, {"MONGO_URI": atlas_uri})
+    assert reloaded.MONGO_URI == atlas_uri
+
+    # Also allowed when MONGO_USER/MONGO_PASSWORD match the decoded URI credentials
+    reloaded_matching = _reload_with_mongo_env(
+        monkeypatch,
+        {
+            "MONGO_URI": atlas_uri,
+            "MONGO_USER": "atlas_user",
+            "MONGO_PASSWORD": "atlas@pass",
+        },
+    )
+    assert reloaded_matching.MONGO_URI == atlas_uri
+
+
+def test_mongo_container_rewriting_preserves_credentials(monkeypatch):
+    """MONGO_HOST=mongo and MONGO_PORT=27017 rewrite host:port while preserving credentials."""
+    explicit_uri = "mongodb://app_user:p%40ss%3A123@localhost:27018/stockx?authSource=admin"
+    reloaded = _reload_with_mongo_env(
+        monkeypatch,
+        {
+            "MONGO_URI": explicit_uri,
+            "MONGO_USER": "app_user",
+            "MONGO_PASSWORD": "p@ss:123",
+            "MONGO_HOST": "mongo",
+            "MONGO_PORT": "27017",
+        },
+    )
+    assert reloaded.MONGO_URI == "mongodb://app_user:p%40ss%3A123@mongo:27017/stockx?authSource=admin"
+    assert reloaded.MONGO_HOST == "mongo"
+    assert reloaded.MONGO_PORT == 27017
+
+    # Also when only MONGO_URI + container host/port are set (without component creds)
+    reloaded_uri_only = _reload_with_mongo_env(
+        monkeypatch,
+        {
+            "MONGO_URI": explicit_uri,
+            "MONGO_HOST": "mongo",
+            "MONGO_PORT": "27017",
+        },
+    )
+    assert reloaded_uri_only.MONGO_URI == "mongodb://app_user:p%40ss%3A123@mongo:27017/stockx?authSource=admin"
+
+
+@pytest.mark.parametrize(
+    "overrides,forbidden_secrets,expected_field",
+    [
+        (
+            {
+                "MONGO_URI": "mongodb://stockx_user:uri_secret_value@localhost:27018",
+                "MONGO_USER": "stockx_user",
+                "MONGO_PASSWORD": "component_secret_value",
+            },
+            ("uri_secret_value", "component_secret_value"),
+            "MONGO_PASSWORD",
+        ),
+        (
+            {
+                "MONGO_URI": "mongodb://other_user:shared_secret_value@localhost:27018",
+                "MONGO_USER": "stockx_user",
+                "MONGO_PASSWORD": "shared_secret_value",
+            },
+            ("shared_secret_value",),
+            "MONGO_USER",
+        ),
+        (
+            {
+                "MONGO_URI": "mongodb://localhost:27018",
+                "MONGO_USER": "stockx_user",
+                "MONGO_PASSWORD": "component_secret_value",
+            },
+            ("component_secret_value",),
+            "MONGO_USER",
+        ),
+    ],
+)
+def test_mongo_credential_mismatch_fails_fast(
+    monkeypatch, overrides, forbidden_secrets, expected_field
+):
+    """Disagreeing MONGO_URI and MONGO_USER/MONGO_PASSWORD must fail fast without leaking secrets."""
+    with pytest.raises(ValueError) as exc_info:
+        _reload_with_mongo_env(monkeypatch, overrides)
+
+    err_msg = str(exc_info.value)
+    assert expected_field in err_msg
+    for secret in forbidden_secrets:
+        assert secret not in err_msg
 
 
 # ---------------------------------------------------------------------------

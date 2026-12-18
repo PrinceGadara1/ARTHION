@@ -10,6 +10,7 @@ import json
 import math
 import os
 from typing import Iterable
+from urllib.parse import quote, unquote, urlparse, urlunparse
 
 from dotenv import load_dotenv
 
@@ -172,30 +173,113 @@ POSTGRES_USER     = os.getenv("POSTGRES_USER", "stockx_user")
 POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "changeme")
 
 # MongoDB
-# Inside Docker containers, MONGO_HOST=mongo and MONGO_PORT=27017 rewrite the
-# host:port in MONGO_URI so credentials from .env stay intact without hitting localhost:27018.
-MONGO_HOST = os.getenv("MONGO_HOST", "")
-MONGO_PORT = os.getenv("MONGO_PORT", "")
-_raw_mongo_uri = os.getenv("MONGO_URI", "mongodb://stockx_user:changeme@localhost:27018")
-if MONGO_HOST:
-    from urllib.parse import urlparse, urlunparse
+# Single source of truth: MONGO_USER, MONGO_PASSWORD, MONGO_HOST, and MONGO_PORT.
+# When MONGO_URI is unset, it is derived from those components with URL-encoded
+# credentials so docker-compose.yml (MONGO_INITDB_ROOT_*) and the app never diverge.
+# An explicit MONGO_URI (e.g. MongoDB Atlas) is supported; inside Docker containers,
+# MONGO_HOST=mongo and MONGO_PORT=27017 rewrite its host:port while preserving
+# credentials. If both explicit MONGO_URI credentials and MONGO_USER/MONGO_PASSWORD
+# are supplied and disagree, import fails fast without exposing secrets.
+_DEFAULT_MONGO_USER = "stockx_user"
+_DEFAULT_MONGO_PASSWORD = "changeme"
+_DEFAULT_MONGO_HOST = "localhost"
+_DEFAULT_MONGO_PORT = 27018
 
-    _parsed_mongo = urlparse(_raw_mongo_uri)
-    _mongo_auth = (
-        f"{_parsed_mongo.username}:{_parsed_mongo.password}@"
-        if _parsed_mongo.username
-        else ""
+
+def _resolve_mongo_config() -> tuple[str, str, str, int, str]:
+    """
+    Resolve MongoDB credentials, host, port, and connection URI from env vars.
+
+    Returns:
+        Tuple of (user, password, host, port, uri).
+
+    Raises:
+        ValueError: If MONGO_URI is invalid, MONGO_PORT is non-integer, or
+            explicit MONGO_URI credentials disagree with MONGO_USER/MONGO_PASSWORD.
+            Error messages never include password values.
+    """
+    env_user = os.getenv("MONGO_USER", "").strip()
+    env_password = os.getenv("MONGO_PASSWORD", "")
+    env_host = os.getenv("MONGO_HOST", "").strip()
+    env_port = os.getenv("MONGO_PORT", "").strip()
+    raw_uri = os.getenv("MONGO_URI", "").strip()
+
+    try:
+        port = int(env_port) if env_port else _DEFAULT_MONGO_PORT
+    except ValueError:
+        raise ValueError(f"Invalid MONGO_PORT: {env_port!r}") from None
+
+    if not raw_uri:
+        user = env_user or _DEFAULT_MONGO_USER
+        password = env_password if env_password != "" else _DEFAULT_MONGO_PASSWORD
+        host = env_host or _DEFAULT_MONGO_HOST
+        encoded_user = quote(user, safe="")
+        encoded_password = quote(password, safe="")
+        uri = f"mongodb://{encoded_user}:{encoded_password}@{host}:{port}"
+        return user, password, host, port, uri
+
+    try:
+        parsed = urlparse(raw_uri)
+    except ValueError:
+        raise ValueError("Invalid MONGO_URI format") from None
+
+    if parsed.scheme not in ("mongodb", "mongodb+srv") or not parsed.netloc:
+        raise ValueError("MONGO_URI must use mongodb:// or mongodb+srv:// with a valid host")
+
+    uri_user = unquote(parsed.username) if parsed.username is not None else None
+    uri_password = unquote(parsed.password) if parsed.password is not None else None
+
+    if env_user and uri_user != env_user:
+        raise ValueError(
+            "MongoDB credential mismatch: MONGO_USER disagrees with username in MONGO_URI"
+        )
+    if env_password != "" and uri_password != env_password:
+        raise ValueError(
+            "MongoDB credential mismatch: MONGO_PASSWORD disagrees with password in MONGO_URI"
+        )
+
+    user = env_user or (uri_user if uri_user is not None else _DEFAULT_MONGO_USER)
+    password = (
+        env_password
+        if env_password != ""
+        else (uri_password if uri_password is not None else _DEFAULT_MONGO_PASSWORD)
     )
-    _mongo_port = (
-        f":{MONGO_PORT}"
-        if MONGO_PORT
-        else (f":{_parsed_mongo.port}" if _parsed_mongo.port else "")
-    )
-    MONGO_URI = urlunparse(
-        _parsed_mongo._replace(netloc=f"{_mongo_auth}{MONGO_HOST}{_mongo_port}")
-    )
-else:
-    MONGO_URI = _raw_mongo_uri
+
+    try:
+        parsed_port = parsed.port
+    except ValueError:
+        parsed_port = None
+
+    if env_host or env_port:
+        if "@" in parsed.netloc:
+            userinfo, _, _ = parsed.netloc.rpartition("@")
+            auth_prefix = f"{userinfo}@"
+        else:
+            auth_prefix = ""
+
+        target_host = env_host or (parsed.hostname or _DEFAULT_MONGO_HOST)
+        if ":" in target_host and not target_host.startswith("["):
+            target_host = f"[{target_host}]"
+
+        if env_port:
+            port_suffix = f":{port}"
+        elif parsed_port:
+            port_suffix = f":{parsed_port}"
+        else:
+            port_suffix = ""
+
+        uri = urlunparse(parsed._replace(netloc=f"{auth_prefix}{target_host}{port_suffix}"))
+        host = env_host or (parsed.hostname or _DEFAULT_MONGO_HOST)
+        effective_port = port if env_port else (parsed_port or _DEFAULT_MONGO_PORT)
+    else:
+        uri = raw_uri
+        host = parsed.hostname or _DEFAULT_MONGO_HOST
+        effective_port = parsed_port or _DEFAULT_MONGO_PORT
+
+    return user, password, host, effective_port, uri
+
+
+MONGO_USER, MONGO_PASSWORD, MONGO_HOST, MONGO_PORT, MONGO_URI = _resolve_mongo_config()
 MONGO_DB  = os.getenv("MONGO_DB", "stockx")
 
 # Redis

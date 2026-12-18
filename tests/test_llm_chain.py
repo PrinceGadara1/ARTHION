@@ -74,6 +74,14 @@ class FakeStore:
 
     def upsert_analysis(self, row: dict[str, Any]) -> int:
         key = (str(row["symbol"]), str(row["trade_date"]), str(row["prompt_version"]))
+        existing = self.rows.get(key)
+        new_status = str(row.get("status", "")).strip().lower()
+        if (
+            existing is not None
+            and str(existing.get("status", "")).strip().lower() == "ok"
+            and new_status != "ok"
+        ):
+            return 0
         self.rows[key] = dict(row)
         return 1
 
@@ -363,3 +371,235 @@ def test_pipeline_safe_never_raises_on_unexpected_exception() -> None:
     )
     assert res.status == "failed"
     assert any("chroma crashed" in e for e in res.errors)
+
+
+def _seed_ok_row(store: FakeStore, symbol: str = "RELIANCE", ds: str = "2026-12-09") -> dict[str, Any]:
+    row = {
+        "symbol": symbol,
+        "trade_date": ds,
+        "prompt_version": settings.PROMPT_VERSION,
+        "model": "gemini-3.5-flash-lite",
+        "status": "ok",
+        "stance": "BUY",
+        "confidence_pct": 68.0,
+        "macro_context": "Original macro context.",
+        "company_developments": "Original company developments [A1].",
+        "risk_adjusted_view": "Original risk view.",
+        "key_risks": ["Original risk"],
+        "cited_articles": {"A1": "https://www.moneycontrol.com/news/art1:0.html"},
+        "disclaimer": settings.SEBI_DISCLAIMER,
+        "input_hash": "orig_hash",
+        "tokens_in": 120,
+        "tokens_out": 45,
+        "errors": [],
+    }
+    store.upsert_analysis(row)
+    return row
+
+
+def test_existing_ok_row_preserved_on_validation_failure() -> None:
+    ctx = _make_ctx()
+    store = FakeStore()
+    orig = _seed_ok_row(store)
+
+    bad = _valid_resp()
+    bad["stance"] = "SELL"
+    client = FakeLLMClient([bad, bad])
+
+    res = analyze_symbol(
+        "RELIANCE",
+        "2026-12-09",
+        store=store,
+        client=client,
+        cache=FakeRedis(),
+        force=True,
+        context_builder=lambda sym, ds, store=None: ctx,
+    )
+    assert res.status == "failed"
+    saved = store.rows[("RELIANCE", "2026-12-09", settings.PROMPT_VERSION)]
+    assert saved == orig
+
+
+def test_existing_ok_row_preserved_on_daily_call_cap_skip(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "LLM_DAILY_MAX_CALLS", 0)
+    ctx = _make_ctx()
+    store = FakeStore()
+    orig = _seed_ok_row(store)
+
+    res = analyze_symbol(
+        "RELIANCE",
+        "2026-12-09",
+        store=store,
+        client=FakeLLMClient([_valid_resp()]),
+        cache=FakeRedis(),
+        context_builder=lambda sym, ds, store=None: ctx,
+    )
+    assert res.status == "skipped"
+    assert "daily_call_cap_reached" in res.errors
+    assert store.rows[("RELIANCE", "2026-12-09", settings.PROMPT_VERSION)] == orig
+
+
+def test_existing_ok_row_preserved_on_daily_quota_skip() -> None:
+    class QuotaClient:
+        model = "gemini-3.5-flash-lite"
+
+        def complete_json(self, *args: Any, **kwargs: Any) -> LLMResult:
+            return LLMResult(model=self.model, error="daily_quota")
+
+    store = FakeStore(
+        signal_rows=[
+            {"symbol": "INFY", "trade_date": "2026-12-09"},
+            {"symbol": "RELIANCE", "trade_date": "2026-12-09"},
+        ]
+    )
+    orig_infy = _seed_ok_row(store, symbol="INFY")
+    orig_rel = _seed_ok_row(store, symbol="RELIANCE")
+
+    summary = analyze_all(
+        "2026-12-09",
+        store=store,
+        client=QuotaClient(),
+        cache=FakeRedis(),
+        context_builder=lambda sym, ds, store=None: _make_ctx(symbol=sym, ds=ds),
+    )
+    assert summary["skipped"] == 2
+    assert store.rows[("INFY", "2026-12-09", settings.PROMPT_VERSION)] == orig_infy
+    assert store.rows[("RELIANCE", "2026-12-09", settings.PROMPT_VERSION)] == orig_rel
+
+
+def test_existing_ok_row_preserved_on_missing_api_key() -> None:
+    class MissingKeyClient:
+        model = "gemini-3.5-flash-lite"
+
+        def complete_json(self, *args: Any, **kwargs: Any) -> LLMResult:
+            return LLMResult(model=self.model, error="missing_api_key")
+
+    ctx = _make_ctx()
+    store = FakeStore()
+    orig = _seed_ok_row(store)
+
+    res = analyze_symbol(
+        "RELIANCE",
+        "2026-12-09",
+        store=store,
+        client=MissingKeyClient(),
+        cache=FakeRedis(),
+        context_builder=lambda sym, ds, store=None: ctx,
+    )
+    assert res.status == "failed"
+    assert res.errors == ["missing_api_key"]
+    assert store.rows[("RELIANCE", "2026-12-09", settings.PROMPT_VERSION)] == orig
+
+
+def test_existing_ok_row_preserved_on_unexpected_exception() -> None:
+    def boom(*args: Any, **kwargs: Any) -> AnalysisContext:
+        raise RuntimeError("chroma crashed")
+
+    store = FakeStore()
+    orig = _seed_ok_row(store)
+
+    res = analyze_symbol(
+        "RELIANCE",
+        "2026-12-09",
+        store=store,
+        client=FakeLLMClient(),
+        cache=FakeRedis(),
+        context_builder=boom,
+    )
+    assert res.status == "failed"
+    assert store.rows[("RELIANCE", "2026-12-09", settings.PROMPT_VERSION)] == orig
+
+
+def test_analyze_all_cached_ok_heals_failed_and_missing_db_rows() -> None:
+    cache = FakeRedis()
+    seed_store = FakeStore()
+    client = FakeLLMClient([_valid_resp("INFY"), _valid_resp("RELIANCE")])
+
+    # Populate Redis cache with valid ok results via an initial store
+    for sym in ("INFY", "RELIANCE"):
+        ctx = _make_ctx(symbol=sym, ds="2026-12-09")
+        initial = analyze_symbol(
+            sym,
+            "2026-12-09",
+            store=seed_store,
+            client=client,
+            cache=cache,
+            context_builder=lambda s, ds, store=None: _make_ctx(symbol=s, ds=ds),
+        )
+        assert initial.status == "ok"
+    assert len(client.calls) == 2
+
+    # Second store has INFY failed and RELIANCE missing
+    stale_store = FakeStore(
+        signal_rows=[
+            {"symbol": "INFY", "trade_date": "2026-12-09"},
+            {"symbol": "RELIANCE", "trade_date": "2026-12-09"},
+        ]
+    )
+    stale_store.upsert_analysis(
+        {
+            "symbol": "INFY",
+            "trade_date": "2026-12-09",
+            "prompt_version": settings.PROMPT_VERSION,
+            "status": "failed",
+            "errors": ["prior_timeout"],
+        }
+    )
+
+    summary = analyze_all(
+        "2026-12-09",
+        store=stale_store,
+        client=client,
+        cache=cache,
+        context_builder=lambda s, ds, store=None: _make_ctx(symbol=s, ds=ds),
+    )
+    assert summary == {
+        "ok": 2,
+        "failed": 0,
+        "skipped": 0,
+        "cached": 2,
+        "tokens_in": 0,
+        "tokens_out": 0,
+    }
+    assert len(client.calls) == 2  # no extra LLM calls on cache hits
+
+    for sym in ("INFY", "RELIANCE"):
+        healed = stale_store.rows[(sym, "2026-12-09", settings.PROMPT_VERSION)]
+        assert healed["status"] == "ok"
+        assert healed["stance"] == "BUY"
+        assert healed["tokens_in"] == 0
+        assert healed["tokens_out"] == 0
+        assert healed["cited_articles"] == {"A1": "https://www.moneycontrol.com/news/art1:0.html"}
+
+
+def test_cache_hit_db_write_failure_marks_failed_with_error() -> None:
+    ctx = _make_ctx()
+    cache = FakeRedis()
+    good_store = FakeStore()
+    client = FakeLLMClient([_valid_resp()])
+
+    first = analyze_symbol(
+        "RELIANCE",
+        "2026-12-09",
+        store=good_store,
+        client=client,
+        cache=cache,
+        context_builder=lambda sym, ds, store=None: ctx,
+    )
+    assert first.status == "ok"
+
+    class FailingStore:
+        def upsert_analysis(self, row: dict[str, Any]) -> int:
+            raise RuntimeError("pg down")
+
+    res = analyze_symbol(
+        "RELIANCE",
+        "2026-12-09",
+        store=FailingStore(),
+        client=client,
+        cache=cache,
+        context_builder=lambda sym, ds, store=None: ctx,
+    )
+    assert res.status == "failed"
+    assert res.cached is True
+    assert any("db_upsert_error: RuntimeError: pg down" in e for e in res.errors)

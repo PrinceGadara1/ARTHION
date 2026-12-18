@@ -291,7 +291,7 @@ def analyze_symbol(
                     ctx.ds,
                     cache_key[:24],
                 )
-                return AnalysisResult(
+                cached_res = AnalysisResult(
                     symbol=clean_sym,
                     trade_date=ctx.ds,
                     prompt_version=prompt_ver,
@@ -311,6 +311,8 @@ def analyze_symbol(
                     tokens_out=0,
                     errors=[],
                 )
+                _safe_upsert(active_store, cached_res)
+                return cached_res
 
         daily_cap = int(settings.LLM_DAILY_MAX_CALLS)
         if _get_daily_calls(active_cache, ctx.ds) >= daily_cap:

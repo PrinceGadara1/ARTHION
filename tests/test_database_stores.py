@@ -280,6 +280,98 @@ class TestRedisDownGraceDegradation:
         assert result == {"TCS": None, "RELIANCE": None}
 
 
+class TestUpsertAnalysisUnit:
+    """Offline unit tests verifying DataStore.upsert_analysis conflict guard and batch dedup."""
+
+    def test_upsert_analysis_emits_on_conflict_where_guard_and_preserves_ok_in_batch(self):
+        from unittest.mock import MagicMock
+        from sqlalchemy.dialects import postgresql
+        from src.database.data_store import DataStore
+
+        executed_stmts = []
+        mock_conn = MagicMock()
+
+        def _fake_execute(stmt):
+            executed_stmts.append(stmt)
+            res = MagicMock()
+            res.rowcount = 1
+            return res
+
+        mock_conn.execute.side_effect = _fake_execute
+        mock_ctx = MagicMock()
+        mock_ctx.__enter__ = MagicMock(return_value=mock_conn)
+        mock_ctx.__exit__ = MagicMock(return_value=False)
+
+        mock_engine = MagicMock()
+        mock_engine.begin.return_value = mock_ctx
+
+        ds = DataStore(engine=mock_engine)
+        rows = [
+            {
+                "symbol": "reliance.ns",
+                "trade_date": "2026-12-09",
+                "prompt_version": "v1",
+                "status": "ok",
+                "stance": "BUY",
+            },
+            {
+                "symbol": "RELIANCE",
+                "trade_date": "2026-12-09",
+                "prompt_version": "v1",
+                "status": "failed",
+                "errors": ["timeout"],
+            },
+        ]
+        written = ds.upsert_analysis(rows)
+        assert written == 1
+        assert len(executed_stmts) == 1
+
+        compiled = executed_stmts[0].compile(dialect=postgresql.dialect())
+        sql = str(compiled)
+        assert "ON CONFLICT (symbol, trade_date, prompt_version) DO UPDATE" in sql
+        assert "WHERE stock_analysis.status !=" in sql
+        assert "OR excluded.status =" in sql
+        # Batch deduplication kept the 'ok' row over the trailing 'failed' row
+        assert compiled.params["status_m0"] == "ok"
+        assert compiled.params["stance_m0"] == "BUY"
+
+    def test_get_latest_ok_analysis_sql_filters_status_and_normalizes_symbol(self):
+        from unittest.mock import MagicMock, patch
+        import pandas as pd
+        from src.database.data_store import DataStore
+
+        mock_conn = MagicMock()
+        mock_ctx = MagicMock()
+        mock_ctx.__enter__ = MagicMock(return_value=mock_conn)
+        mock_ctx.__exit__ = MagicMock(return_value=False)
+
+        mock_engine = MagicMock()
+        mock_engine.connect.return_value = mock_ctx
+
+        ds = DataStore(engine=mock_engine)
+        captured: list[tuple[str, dict]] = []
+
+        def _fake_read_sql(stmt, conn, params=None):
+            captured.append((str(stmt), dict(params or {})))
+            return pd.DataFrame()
+
+        with patch("src.database.data_store.pd.read_sql", side_effect=_fake_read_sql):
+            ds.get_latest_ok_analysis("reliance.ns")
+            ds.get_latest_ok_analysis()
+
+        assert len(captured) == 2
+        sql_sym, params_sym = captured[0]
+        assert "SELECT DISTINCT ON (symbol)" in sql_sym
+        assert "WHERE symbol = :symbol AND status = :status" in sql_sym
+        assert "ORDER BY symbol, trade_date DESC, created_at DESC" in sql_sym
+        assert params_sym == {"symbol": "RELIANCE", "status": "ok"}
+
+        sql_all, params_all = captured[1]
+        assert "WHERE status = :status" in sql_all
+        assert "symbol = :symbol" not in sql_all
+        assert params_all == {"status": "ok"}
+
+
 # ============================================================================
 # Integration tests — Postgres / DataStore (require live DB)
 # ============================================================================
@@ -328,7 +420,7 @@ def pg_datastore():
     # Teardown — delete TEST_ rows from all tables
     engine = get_engine()
     with engine.begin() as conn:
-        for table in ("ohlcv", "fundamentals", "technical_indicators"):
+        for table in ("ohlcv", "fundamentals", "technical_indicators", "stock_analysis"):
             conn.execute(
                 text(f"DELETE FROM {table} WHERE symbol LIKE 'TEST_%'")  # noqa: S608
             )
@@ -554,3 +646,199 @@ class TestInsertIndicatorsIntegration:
         assert "macd" not in df.columns
         inserted = pg_datastore.insert_indicators(df)
         assert inserted == 1
+
+
+@integration
+@_pg_skip
+class TestUpsertAnalysisIntegration:
+    """Live Postgres tests verifying ok analysis rows cannot be overwritten by failed/skipped."""
+
+    def _row(
+        self,
+        *,
+        symbol: str = _TEST_SYMBOL_A,
+        trade_date: str = "2026-12-09",
+        status: str = "ok",
+        stance: str | None = "BUY",
+        macro_context: str | None = "Valid macro context.",
+        errors: list[str] | None = None,
+    ) -> dict:
+        return {
+            "symbol": symbol,
+            "trade_date": trade_date,
+            "prompt_version": "v1",
+            "model": "gemini-3.5-flash-lite",
+            "status": status,
+            "stance": stance,
+            "confidence_pct": 70.0 if status == "ok" else None,
+            "macro_context": macro_context,
+            "company_developments": "Developments." if status == "ok" else None,
+            "risk_adjusted_view": "View." if status == "ok" else None,
+            "key_risks": ["Risk 1"] if status == "ok" else None,
+            "cited_articles": {"A1": "https://example.com/a1"} if status == "ok" else None,
+            "disclaimer": "Not investment advice.",
+            "input_hash": "hash123",
+            "tokens_in": 100 if status == "ok" else 0,
+            "tokens_out": 50 if status == "ok" else 0,
+            "errors": errors or [],
+        }
+
+    def test_ok_row_preserved_against_failed_and_skipped(self, pg_datastore):
+        sym = "TEST_ANALYSIS_GUARD"
+        assert pg_datastore.upsert_analysis(self._row(symbol=sym, status="ok")) == 1
+
+        # Later failed/skipped writes must NOT overwrite the existing ok row
+        assert (
+            pg_datastore.upsert_analysis(
+                self._row(
+                    symbol=sym,
+                    status="failed",
+                    stance=None,
+                    macro_context=None,
+                    errors=["validation_failed"],
+                )
+            )
+            == 0
+        )
+        assert (
+            pg_datastore.upsert_analysis(
+                self._row(
+                    symbol=sym,
+                    status="skipped",
+                    stance=None,
+                    macro_context=None,
+                    errors=["daily_quota"],
+                )
+            )
+            == 0
+        )
+
+        df = pg_datastore.get_latest_analysis(sym)
+        assert len(df) == 1
+        assert df.iloc[0]["status"] == "ok"
+        assert df.iloc[0]["stance"] == "BUY"
+        assert df.iloc[0]["macro_context"] == "Valid macro context."
+
+    def test_failed_row_updated_by_skipped_and_healed_by_ok(self, pg_datastore):
+        sym = "TEST_ANALYSIS_HEAL"
+        assert (
+            pg_datastore.upsert_analysis(
+                self._row(symbol=sym, status="failed", stance=None, macro_context=None, errors=["err1"])
+            )
+            == 1
+        )
+        assert (
+            pg_datastore.upsert_analysis(
+                self._row(symbol=sym, status="skipped", stance=None, macro_context=None, errors=["daily_quota"])
+            )
+            == 1
+        )
+        assert pg_datastore.get_latest_analysis(sym).iloc[0]["status"] == "skipped"
+
+        # Later ok result heals the non-ok row
+        assert pg_datastore.upsert_analysis(self._row(symbol=sym, status="ok", stance="HOLD")) == 1
+        healed = pg_datastore.get_latest_analysis(sym).iloc[0]
+        assert healed["status"] == "ok"
+        assert healed["stance"] == "HOLD"
+
+        # Newer ok result updates existing ok row
+        assert pg_datastore.upsert_analysis(self._row(symbol=sym, status="ok", stance="BUY")) == 1
+        updated = pg_datastore.get_latest_analysis(sym).iloc[0]
+        assert updated["status"] == "ok"
+        assert updated["stance"] == "BUY"
+
+    def test_get_latest_ok_analysis_ignores_newer_failed_and_picks_latest_ok(self, pg_datastore):
+        from datetime import datetime, timezone
+
+        sym = "TEST_ANALYSIS_LATEST_OK"
+        rows = [
+            {
+                **self._row(symbol=sym, trade_date="2026-12-17", status="ok", stance="SELL"),
+                "prompt_version": "v1",
+                "created_at": datetime(2026, 12, 17, 15, 0, tzinfo=timezone.utc),
+            },
+            {
+                **self._row(symbol=sym, trade_date="2026-12-18", status="ok", stance="HOLD"),
+                "prompt_version": "v1",
+                "created_at": datetime(2026, 12, 18, 9, 0, tzinfo=timezone.utc),
+            },
+            {
+                **self._row(symbol=sym, trade_date="2026-12-18", status="ok", stance="BUY"),
+                "prompt_version": "v2",
+                "created_at": datetime(2026, 12, 18, 11, 0, tzinfo=timezone.utc),
+            },
+            {
+                **self._row(
+                    symbol=sym,
+                    trade_date="2026-12-18",
+                    status="skipped",
+                    stance=None,
+                    macro_context=None,
+                    errors=["daily_quota"],
+                ),
+                "prompt_version": "v3",
+                "created_at": datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc),
+            },
+            {
+                **self._row(
+                    symbol=sym,
+                    trade_date="2026-12-19",
+                    status="failed",
+                    stance=None,
+                    macro_context=None,
+                    errors=["validation_failed"],
+                ),
+                "prompt_version": "v1",
+                "created_at": datetime(2026, 12, 19, 10, 0, tzinfo=timezone.utc),
+            },
+        ]
+        assert pg_datastore.upsert_analysis(rows) == 5
+
+        # Status-agnostic get_latest_analysis still returns newest row (2026-12-19 failed)
+        latest_any = pg_datastore.get_latest_analysis(sym)
+        assert len(latest_any) == 1
+        assert latest_any.iloc[0]["status"] == "failed"
+        assert str(latest_any.iloc[0]["trade_date"]) == "2026-12-19"
+
+        # Status-aware get_latest_ok_analysis skips failed/skipped and selects newest ok by (trade_date, created_at)
+        latest_ok = pg_datastore.get_latest_ok_analysis(f"{sym.lower()}.ns")
+        assert len(latest_ok) == 1
+        assert latest_ok.iloc[0]["status"] == "ok"
+        assert str(latest_ok.iloc[0]["trade_date"]) == "2026-12-18"
+        assert latest_ok.iloc[0]["prompt_version"] == "v2"
+        assert latest_ok.iloc[0]["stance"] == "BUY"
+
+    def test_get_latest_ok_analysis_empty_for_failed_only_symbol(self, pg_datastore):
+        sym = "TEST_ANALYSIS_FAIL_ONLY"
+        assert (
+            pg_datastore.upsert_analysis(
+                [
+                    {
+                        **self._row(
+                            symbol=sym,
+                            trade_date="2026-12-18",
+                            status="failed",
+                            stance=None,
+                            macro_context=None,
+                            errors=["err"],
+                        ),
+                        "prompt_version": "v1",
+                    },
+                    {
+                        **self._row(
+                            symbol=sym,
+                            trade_date="2026-12-19",
+                            status="skipped",
+                            stance=None,
+                            macro_context=None,
+                            errors=["daily_quota"],
+                        ),
+                        "prompt_version": "v1",
+                    },
+                ]
+            )
+            == 2
+        )
+
+        assert pg_datastore.get_latest_ok_analysis(sym).empty
+        assert len(pg_datastore.get_latest_analysis(sym)) == 1

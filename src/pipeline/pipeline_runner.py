@@ -54,7 +54,8 @@ from config.settings import (
 # ---------------------------------------------------------------------------
 # Module-level imports — all patchable at src.pipeline.pipeline_runner.<name>
 # ---------------------------------------------------------------------------
-from src.analytics.compute_indicators import load_all_stocks, compute_stock_metrics
+from src.analytics.compute_indicators import load_all_stocks
+from src.analytics.indicators import bollinger, macd, rsi, sma
 from src.data_ingestion.download_nifty50 import download_all
 from src.data_ingestion.fetch_fundamentals import fetch_and_store_fundamentals
 from src.data_ingestion.load_to_db import (
@@ -98,11 +99,48 @@ def stage_download_ohlcv(tickers: list[str] | None = None) -> StageResult:
     return {"succeeded": succeeded, "failed": failed, "total_rows": total_rows}
 
 
+def _build_symbol_indicators(symbol: str, df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Compute full technical indicators for one symbol sorted ascending by UTC timestamp.
+
+    Uses the pure functions from src.analytics.indicators so definitions match
+    the Airflow pipeline, and converts dates with pd.to_datetime(..., utc=True)
+    to match the ohlcv primary-key timestamps produced by load_to_db.py.
+    """
+    ts_col = "date" if "date" in df.columns else "timestamp"
+    work = df.copy()
+    work["_ts"] = pd.to_datetime(work[ts_col], utc=True)
+    work = work.sort_values("_ts", ascending=True).reset_index(drop=True)
+
+    close = work["close"].astype(float)
+    s20 = sma(close, 20)
+    s50 = sma(close, 50)
+    s200 = sma(close, 200)
+    rsi14 = rsi(close, 14)
+    macd_df = macd(close, 12, 26, 9)
+    bb_df = bollinger(close, 20, 2)
+
+    return pd.DataFrame({
+        "symbol":      str(symbol).strip().upper(),
+        "timestamp":   work["_ts"],
+        "sma_20":      s20,
+        "sma_50":      s50,
+        "sma_200":     s200,
+        "rsi_14":      rsi14,
+        "macd":        macd_df["macd"],
+        "macd_signal": macd_df["macd_signal"],
+        "macd_hist":   macd_df["macd_hist"],
+        "bb_upper":    bb_df["bb_upper"],
+        "bb_middle":   bb_df["bb_middle"],
+        "bb_lower":    bb_df["bb_lower"],
+    })
+
+
 def stage_compute_indicators() -> StageResult:
     """
     Stage 2: Load all CSVs from RAW_DATA_DIR, compute SMA / RSI / MACD /
     Bollinger Bands, and persist the indicator rows to TimescaleDB via
-    DataStore.insert_indicators().
+    DataStore.upsert_indicators().
 
     Returns a dict: {'stocks_processed': int, 'rows_inserted': int}
     """
@@ -116,31 +154,18 @@ def stage_compute_indicators() -> StageResult:
     total_inserted = 0
     with DataStore() as ds:
         for symbol, df in stocks.items():
-            enriched = compute_stock_metrics(df)
-
-            # Build the DataFrame the DataStore expects: symbol + timestamp + indicator cols.
-            ind_df = pd.DataFrame({
-                "symbol":    symbol,
-                "timestamp": enriched["date"],
-                "sma_20":    enriched.get("sma_20"),
-                "sma_50":    enriched.get("sma_50"),
-                "sma_200":   enriched.get("sma_200"),
-            })
-
-            # Extend with RSI/MACD/BB columns if present in future iterations
-            # of compute_stock_metrics; store None so the schema stays forward-
-            # compatible without code changes here.
-            for col in ("rsi_14", "macd", "macd_signal", "macd_hist",
-                        "bb_upper", "bb_middle", "bb_lower"):
-                ind_df[col] = enriched.get(col, None)
+            if df is None or df.empty:
+                logger.warning("[Stage 2/5] Empty DataFrame for %s — skipping", symbol)
+                continue
 
             try:
-                n = ds.insert_indicators(ind_df)
+                ind_df = _build_symbol_indicators(symbol, df)
+                n = ds.upsert_indicators(ind_df)
                 total_inserted += n
             except Exception as exc:
-                logger.error("[Stage 2/5] insert_indicators failed for %s: %s", symbol, exc)
+                logger.error("[Stage 2/5] upsert_indicators failed for %s: %s", symbol, exc)
 
-    logger.info("[Stage 2/5] Complete — %d stocks, %d new indicator rows",
+    logger.info("[Stage 2/5] Complete — %d stocks, %d indicator rows upserted",
                 len(stocks), total_inserted)
     return {"stocks_processed": len(stocks), "rows_inserted": total_inserted}
 

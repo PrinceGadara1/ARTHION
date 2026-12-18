@@ -70,6 +70,20 @@ class _FakeStockStore:
         key = str(symbol).upper() if symbol else ""
         return self._analysis.get(key, pd.DataFrame())
 
+    def get_latest_ok_analysis(self, symbol: str | None = None) -> pd.DataFrame:
+        self.calls.append(("get_latest_ok_analysis", symbol))
+        key = str(symbol).upper() if symbol else ""
+        df = self._analysis.get(key, pd.DataFrame())
+        if df.empty or "status" not in df.columns:
+            return pd.DataFrame()
+        ok_df = df[df["status"].astype(str).str.lower() == "ok"]
+        if ok_df.empty:
+            return pd.DataFrame()
+        sort_cols = [c for c in ("trade_date", "created_at") if c in ok_df.columns]
+        if sort_cols:
+            ok_df = ok_df.sort_values(sort_cols, ascending=False)
+        return ok_df.head(1).reset_index(drop=True)
+
     def close(self) -> None:
         self.closed = True
 
@@ -390,3 +404,90 @@ def test_get_stock_ohlcv_mastery_drill() -> None:
     assert empty_resp.status_code == 200
     assert empty_resp.json()["count"] == 0
     assert empty_resp.json()["bars"] == []
+
+
+def test_get_profile_newer_failed_or_skipped_never_hides_older_ok_analysis() -> None:
+    # Newer trade_date failed (Dec 19) and newer prompt_version on same date skipped (Dec 18 v2),
+    # while Dec 18 v1 (newer created_at) and Dec 17 v1 are ok.
+    analysis_df = pd.DataFrame(
+        [
+            {
+                "symbol": "RELIANCE",
+                "trade_date": date(2026, 12, 19),
+                "prompt_version": "v1",
+                "status": "failed",
+                "stance": None,
+                "created_at": datetime(2026, 12, 19, 10, 0, tzinfo=timezone.utc),
+            },
+            {
+                "symbol": "RELIANCE",
+                "trade_date": date(2026, 12, 18),
+                "prompt_version": "v2",
+                "status": "skipped",
+                "stance": None,
+                "created_at": datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc),
+            },
+            {
+                "symbol": "RELIANCE",
+                "trade_date": date(2026, 12, 18),
+                "prompt_version": "v1_old",
+                "model": "gemini-3.5-flash-lite",
+                "status": "ok",
+                "stance": "HOLD",
+                "confidence_pct": Decimal("55.0"),
+                "macro_context": "Older created_at on Dec 18.",
+                "company_developments": "Steady.",
+                "risk_adjusted_view": "Neutral.",
+                "key_risks": ["Risk A"],
+                "cited_articles": [],
+                "disclaimer": SEBI_DISCLAIMER,
+                "created_at": datetime(2026, 12, 18, 9, 0, tzinfo=timezone.utc),
+            },
+            {
+                "symbol": "RELIANCE",
+                "trade_date": date(2026, 12, 18),
+                "prompt_version": "v1",
+                "model": "gemini-3.5-flash-lite",
+                "status": "ok",
+                "stance": "BUY",
+                "confidence_pct": Decimal("74.0"),
+                "macro_context": "Newest created_at ok on Dec 18.",
+                "company_developments": "Strong.",
+                "risk_adjusted_view": "Constructive.",
+                "key_risks": ["Risk B"],
+                "cited_articles": [],
+                "disclaimer": SEBI_DISCLAIMER,
+                "created_at": datetime(2026, 12, 18, 11, 0, tzinfo=timezone.utc),
+            },
+            {
+                "symbol": "RELIANCE",
+                "trade_date": date(2026, 12, 17),
+                "prompt_version": "v1",
+                "model": "gemini-3.5-flash-lite",
+                "status": "ok",
+                "stance": "SELL",
+                "confidence_pct": Decimal("60.0"),
+                "macro_context": "Dec 17 ok.",
+                "company_developments": "Soft.",
+                "risk_adjusted_view": "Cautious.",
+                "key_risks": ["Risk C"],
+                "cited_articles": [],
+                "disclaimer": SEBI_DISCLAIMER,
+                "created_at": datetime(2026, 12, 17, 15, 0, tzinfo=timezone.utc),
+            },
+        ]
+    )
+
+    fake_store = _FakeStockStore(analysis_by_symbol={"RELIANCE": analysis_df})
+    client = _make_client(fake_store)
+
+    resp = client.get(f"{API_PREFIX}/stocks/RELIANCE")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert ("get_latest_ok_analysis", "RELIANCE") in fake_store.calls
+    assert body["analysis"] is not None
+    assert body["analysis"]["status"] == "ok"
+    assert body["analysis"]["trade_date"] == "2026-12-18"
+    assert body["analysis"]["prompt_version"] == "v1"
+    assert body["analysis"]["stance"] == "BUY"
+    assert body["analysis"]["macro_context"] == "Newest created_at ok on Dec 18."

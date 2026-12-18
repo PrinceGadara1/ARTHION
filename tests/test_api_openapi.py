@@ -38,6 +38,9 @@ class _EmptyStore:
     def get_latest_analysis(self, symbol: str | None = None) -> pd.DataFrame:
         return pd.DataFrame()
 
+    def get_latest_ok_analysis(self, symbol: str | None = None) -> pd.DataFrame:
+        return pd.DataFrame()
+
     def get_news_by_ticker(self, ticker: str, limit: int = 50, since=None) -> list:
         return []
 

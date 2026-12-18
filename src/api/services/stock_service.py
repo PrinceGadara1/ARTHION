@@ -207,7 +207,7 @@ class StockService:
                 bb_lower=coerce_optional_float(row.get("bb_lower")),
             )
 
-        analysis = analysis_df_to_summary(self._store.get_latest_analysis(clean_sym))
+        analysis = analysis_df_to_summary(self._store.get_latest_ok_analysis(clean_sym))
 
         return StockProfileResponse(
             symbol=clean_sym,

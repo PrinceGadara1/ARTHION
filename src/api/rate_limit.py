@@ -8,6 +8,9 @@ with a warning log if Redis is unreachable.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import os
 import time
 from collections.abc import Callable
 from typing import Any
@@ -17,6 +20,7 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 
+from config import settings
 from config.settings import API_PREFIX, API_RATE_LIMIT_PER_MIN
 from src.database import redis_cache
 from src.utils.logger import get_logger
@@ -31,11 +35,35 @@ TIER_LIMITS: dict[str, int] = {
 }
 
 
+def _get_allowed_api_keys() -> tuple[str, ...]:
+    configured = getattr(settings, "API_KEYS", None)
+    if configured:
+        if isinstance(configured, str):
+            return tuple(k.strip() for k in configured.split(",") if k.strip())
+        return tuple(str(k).strip() for k in configured if str(k).strip())
+    env_val = os.getenv("API_KEYS", "").strip()
+    if env_val:
+        return tuple(k.strip() for k in env_val.split(",") if k.strip())
+    return ()
+
+
 def get_client_identifier(request: Request) -> str:
-    """Identify caller by ``X-API-Key`` header if present, otherwise client IP."""
+    """
+    Identify caller by validated, SHA-256 hashed ``X-API-Key`` when present in
+    configured ``API_KEYS``; otherwise fall back to the connection peer IP.
+    """
     api_key = request.headers.get("X-API-Key")
     if api_key and api_key.strip():
-        return api_key.strip()
+        candidate = api_key.strip()
+        candidate_bytes = candidate.encode("utf-8")
+        matched: str | None = None
+        for allowed in _get_allowed_api_keys():
+            if hmac.compare_digest(candidate_bytes, allowed.encode("utf-8")):
+                matched = allowed
+        if matched is not None:
+            digest = hashlib.sha256(matched.encode("utf-8")).hexdigest()
+            return f"key:{digest}"
+
     if request.client and request.client.host:
         return request.client.host
     return "unknown"

@@ -7,6 +7,7 @@ using fakeredis and monkeypatched analyze_symbol.
 
 from __future__ import annotations
 
+import hashlib
 import types
 import uuid
 from collections.abc import Generator
@@ -19,10 +20,12 @@ import pytest
 from fastapi import BackgroundTasks
 from fastapi.testclient import TestClient
 
+from config import settings
 from config.settings import API_PREFIX, SEBI_DISCLAIMER, SIGNAL_HORIZON_DAYS
 from src.api.deps import get_store
 from src.api.main import create_app
 from src.api.services.analysis_service import AnalysisService
+from src.database.data_store import DataStore
 
 
 class _FakeAnalysisStore:
@@ -36,16 +39,65 @@ class _FakeAnalysisStore:
         self._analysis = analysis_by_symbol or {}
         self.closed = False
 
+    @staticmethod
+    def _norm_sym(symbol: str | None) -> str:
+        clean = str(symbol or "").strip().upper()
+        if clean.endswith((".NS", ".BO")):
+            clean = clean[:-3]
+        return clean
+
     def get_latest_signals(self, symbol: str | None = None) -> pd.DataFrame:
-        key = str(symbol).upper() if symbol else ""
+        key = self._norm_sym(symbol)
         return self._signals.get(key, pd.DataFrame())
 
     def get_latest_analysis(self, symbol: str | None = None) -> pd.DataFrame:
-        key = str(symbol).upper() if symbol else ""
-        return self._analysis.get(key, pd.DataFrame())
+        key = self._norm_sym(symbol)
+        df = self._analysis.get(key, pd.DataFrame())
+        if df.empty:
+            return df
+        sort_cols = [c for c in ("trade_date", "created_at") if c in df.columns]
+        if sort_cols:
+            df = df.sort_values(sort_cols, ascending=False)
+        return df.head(1).reset_index(drop=True)
+
+    def get_analysis(
+        self,
+        symbol: str,
+        trade_date: str | date | datetime,
+        prompt_version: str | None = None,
+    ) -> pd.DataFrame:
+        key = self._norm_sym(symbol)
+        if not key:
+            return pd.DataFrame()
+        df = self._analysis.get(key, pd.DataFrame())
+        if df.empty:
+            return pd.DataFrame()
+
+        ts = pd.to_datetime(trade_date, errors="coerce")
+        if pd.isna(ts):
+            return pd.DataFrame()
+        target_date = ts.date()
+
+        trade_dates = pd.to_datetime(df["trade_date"], errors="coerce").dt.date
+        filtered = df[trade_dates == target_date]
+        if filtered.empty:
+            return pd.DataFrame()
+
+        if prompt_version is not None and str(prompt_version).strip():
+            target_pv = str(prompt_version).strip()
+            filtered = filtered[
+                filtered["prompt_version"].fillna("").astype(str).str.strip() == target_pv
+            ]
+            if filtered.empty:
+                return pd.DataFrame()
+
+        if "created_at" in filtered.columns:
+            filtered = filtered.sort_values("created_at", ascending=False)
+        return filtered.head(1).reset_index(drop=True)
 
     def get_latest_ok_analysis(self, symbol: str | None = None) -> pd.DataFrame:
-        df = self.get_latest_analysis(symbol)
+        key = self._norm_sym(symbol)
+        df = self._analysis.get(key, pd.DataFrame())
         if df.empty or "status" not in df.columns:
             return pd.DataFrame()
         ok_df = df[df["status"].astype(str).str.lower() == "ok"]
@@ -57,8 +109,22 @@ class _FakeAnalysisStore:
         return ok_df.head(1).reset_index(drop=True)
 
     def upsert_analysis(self, row: dict) -> int:
-        sym = str(row["symbol"]).upper()
-        self._analysis[sym] = pd.DataFrame([row])
+        sym = self._norm_sym(row["symbol"])
+        row_copy = dict(row)
+        row_copy["symbol"] = sym
+        new_df = pd.DataFrame([row_copy])
+        existing = self._analysis.get(sym)
+        if existing is None or existing.empty:
+            self._analysis[sym] = new_df
+            return 1
+
+        target_date = pd.to_datetime(row_copy["trade_date"]).date()
+        target_pv = str(row_copy["prompt_version"]).strip()
+        existing_dates = pd.to_datetime(existing["trade_date"], errors="coerce").dt.date
+        existing_pvs = existing["prompt_version"].fillna("").astype(str).str.strip()
+        same_key = (existing_dates == target_date) & (existing_pvs == target_pv)
+        remaining = existing[~same_key]
+        self._analysis[sym] = pd.concat([remaining, new_df], ignore_index=True)
         return 1
 
     def close(self) -> None:
@@ -106,6 +172,8 @@ def _build_client(
     fake_redis: fakeredis.FakeRedis,
     fake_store: _FakeAnalysisStore,
     now_holder: list[float],
+    *,
+    client_host: str = "testclient",
 ) -> TestClient:
     app = create_app(
         redis_client_factory=lambda: fake_redis,
@@ -120,7 +188,7 @@ def _build_client(
             fake_store.close()
 
     app.dependency_overrides[get_store] = _override_store
-    return TestClient(app)
+    return TestClient(app, client=(client_host, 50000))
 
 
 def test_generate_and_status_queued_running_done_lifecycle(
@@ -282,42 +350,90 @@ def test_generate_hourly_cap_of_5_per_client(monkeypatch: pytest.MonkeyPatch) ->
         lambda *_args, **_kwargs: types.SimpleNamespace(status="ok", errors=[]),
     )
 
-    client = _build_client(fake_redis, fake_store, now)
+    alice_client = _build_client(fake_redis, fake_store, now, client_host="10.0.1.1")
+    bob_client = _build_client(fake_redis, fake_store, now, client_host="10.0.1.2")
 
     for sym in symbols[:5]:
-        resp = client.post(
+        resp = alice_client.post(
             f"{API_PREFIX}/analysis/generate",
             json={"symbol": sym},
-            headers={"X-API-Key": "alice"},
         )
         assert resp.status_code == 202
 
     # 6th call within the same hour hits the 5/hr cap -> 429
-    blocked = client.post(
+    blocked = alice_client.post(
         f"{API_PREFIX}/analysis/generate",
         json={"symbol": symbols[5]},
-        headers={"X-API-Key": "alice"},
     )
     assert blocked.status_code == 429
     assert blocked.json()["code"] == 429
     assert int(blocked.headers["Retry-After"]) >= 1
 
-    # Different client is unaffected
-    other = client.post(
+    # Different client IP is unaffected
+    other = bob_client.post(
         f"{API_PREFIX}/analysis/generate",
         json={"symbol": symbols[5]},
-        headers={"X-API-Key": "bob"},
     )
     assert other.status_code == 202
 
     # Next hour window resets Alice's cap (no sleep)
     now[0] += 3600.0
-    after_hour = client.post(
+    after_hour = alice_client.post(
         f"{API_PREFIX}/analysis/generate",
         json={"symbol": symbols[5]},
-        headers={"X-API-Key": "alice"},
     )
     assert after_hour.status_code == 202
+
+
+def test_generate_hourly_cap_cannot_be_bypassed_by_rotating_x_api_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_redis = fakeredis.FakeRedis(decode_responses=True)
+    now = [1_700_000_010.0]
+    symbols = ["INFY", "TCS", "RELIANCE", "HDFCBANK", "ICICIBANK", "SBIN"]
+    fake_store = _FakeAnalysisStore(
+        signals_by_symbol={sym: _signal_df(sym) for sym in symbols}
+    )
+    monkeypatch.setattr(
+        "src.llm.analysis_chain.analyze_symbol",
+        lambda *_args, **_kwargs: types.SimpleNamespace(status="ok", errors=[]),
+    )
+
+    client = _build_client(fake_redis, fake_store, now, client_host="10.0.2.1")
+
+    for idx, sym in enumerate(symbols[:5]):
+        resp = client.post(
+            f"{API_PREFIX}/analysis/generate",
+            json={"symbol": sym},
+            headers={
+                "X-API-Key": f"rotated-fake-{idx}",
+                "X-Forwarded-For": f"198.51.100.{idx + 1}",
+            },
+        )
+        assert resp.status_code == 202
+
+    # 6th request with a brand-new arbitrary X-API-Key still hits the 5/hr cap
+    blocked = client.post(
+        f"{API_PREFIX}/analysis/generate",
+        json={"symbol": symbols[5]},
+        headers={"X-API-Key": "rotated-fake-bypass", "X-Forwarded-For": "203.0.113.50"},
+    )
+    assert blocked.status_code == 429
+    assert blocked.json()["code"] == 429
+
+    # Configured allowlisted API key isolates the authorized caller and hashes the Redis key
+    valid_key = "valid-paid-key"
+    monkeypatch.setattr(settings, "API_KEYS", frozenset({valid_key}))
+    allowed_resp = client.post(
+        f"{API_PREFIX}/analysis/generate",
+        json={"symbol": symbols[5]},
+        headers={"X-API-Key": valid_key},
+    )
+    assert allowed_resp.status_code == 202
+    expected_hash = hashlib.sha256(valid_key.encode("utf-8")).hexdigest()
+    rl_analysis_keys = fake_redis.keys("rl_analysis:*")
+    assert any(expected_hash in k for k in rl_analysis_keys)
+    assert all(valid_key not in k and "rotated-fake" not in k for k in rl_analysis_keys)
 
 
 def test_cached_ok_result_heals_prior_failed_db_row_and_preserves_dict_citations(
@@ -381,3 +497,273 @@ def test_cached_ok_result_heals_prior_failed_db_row_and_preserves_dict_citations
     assert body["result"] is not None
     assert body["result"]["stance"] == "HOLD"
     assert body["result"]["cited_articles"] == {"A1": "https://example.com/infy"}
+
+
+def test_status_returns_tasks_own_ds_even_when_newer_ds_exists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_redis = fakeredis.FakeRedis(decode_responses=True)
+    now = [1_700_000_010.0]
+    older_ds = date(2026, 12, 15)
+    newer_ds = date(2026, 12, 18)
+
+    older_df = _analysis_ok_df("INFY", older_ds)
+    older_df["stance"] = "HOLD"
+    older_df["created_at"] = datetime(2026, 12, 15, 11, 0, tzinfo=timezone.utc)
+
+    newer_df = _analysis_ok_df("INFY", newer_ds)
+    newer_df["stance"] = "SELL"
+    newer_df["created_at"] = datetime(2026, 12, 18, 11, 0, tzinfo=timezone.utc)
+
+    fake_store = _FakeAnalysisStore(
+        signals_by_symbol={"INFY": _signal_df("INFY", older_ds)},
+        analysis_by_symbol={"INFY": newer_df},
+    )
+
+    def _fake_analyze(symbol: str, ds: str, *, store=None, cache=None, **kwargs):
+        fake_store.upsert_analysis(older_df.iloc[0].to_dict())
+        return types.SimpleNamespace(status="ok", prompt_version="v1", errors=[])
+
+    monkeypatch.setattr("src.llm.analysis_chain.analyze_symbol", _fake_analyze)
+
+    client = _build_client(fake_redis, fake_store, now)
+    gen_resp = client.post(f"{API_PREFIX}/analysis/generate", json={"symbol": "INFY"})
+    assert gen_resp.status_code == 202
+    task_id = gen_resp.json()["task_id"]
+
+    status_resp = client.get(f"{API_PREFIX}/analysis/status/{task_id}")
+    assert status_resp.status_code == 200
+    body = status_resp.json()
+    assert body["status"] == "done"
+    assert body["result"] is not None
+    assert body["result"]["trade_date"] == "2026-12-15"
+    assert body["result"]["stance"] == "HOLD"
+
+
+def test_status_returns_matching_prompt_version_and_legacy_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_redis = fakeredis.FakeRedis(decode_responses=True)
+    now = [1_700_000_010.0]
+    ds = date(2026, 12, 18)
+
+    v1_df = _analysis_ok_df("INFY", ds)
+    v1_df["prompt_version"] = "v1"
+    v1_df["stance"] = "HOLD"
+    v1_df["created_at"] = datetime(2026, 12, 18, 10, 0, tzinfo=timezone.utc)
+
+    v2_df = _analysis_ok_df("INFY", ds)
+    v2_df["prompt_version"] = "v2"
+    v2_df["stance"] = "BUY"
+    v2_df["created_at"] = datetime(2026, 12, 18, 11, 0, tzinfo=timezone.utc)
+
+    other_day_df = _analysis_ok_df("INFY", date(2026, 12, 19))
+    other_day_df["prompt_version"] = "v2"
+    other_day_df["stance"] = "SELL"
+    other_day_df["created_at"] = datetime(2026, 12, 19, 11, 0, tzinfo=timezone.utc)
+
+    fake_store = _FakeAnalysisStore(
+        signals_by_symbol={"INFY": _signal_df("INFY", ds)},
+        analysis_by_symbol={
+            "INFY": pd.concat([v1_df, v2_df, other_day_df], ignore_index=True)
+        },
+    )
+
+    monkeypatch.setattr("config.settings.PROMPT_VERSION", "v1")
+    monkeypatch.setattr(
+        "src.llm.analysis_chain.analyze_symbol",
+        lambda *_args, **_kwargs: types.SimpleNamespace(
+            status="ok", prompt_version="v1", errors=[]
+        ),
+    )
+
+    client = _build_client(fake_redis, fake_store, now)
+    gen_v1 = client.post(f"{API_PREFIX}/analysis/generate", json={"symbol": "INFY"})
+    assert gen_v1.status_code == 202
+    task_v1 = gen_v1.json()["task_id"]
+    assert fake_redis.hget(f"analysis_task:{task_v1}", "prompt_version") == "v1"
+
+    body_v1 = client.get(f"{API_PREFIX}/analysis/status/{task_v1}").json()
+    assert body_v1["status"] == "done"
+    assert body_v1["result"]["prompt_version"] == "v1"
+    assert body_v1["result"]["stance"] == "HOLD"
+    assert body_v1["result"]["trade_date"] == "2026-12-18"
+
+    # Worker result can also record/update prompt_version (e.g. v2)
+    monkeypatch.setattr("config.settings.PROMPT_VERSION", "v2")
+    monkeypatch.setattr(
+        "src.llm.analysis_chain.analyze_symbol",
+        lambda *_args, **_kwargs: types.SimpleNamespace(
+            status="ok", prompt_version="v2", errors=[]
+        ),
+    )
+    gen_v2 = client.post(f"{API_PREFIX}/analysis/generate", json={"symbol": "INFY"})
+    assert gen_v2.status_code == 202
+    task_v2 = gen_v2.json()["task_id"]
+    body_v2 = client.get(f"{API_PREFIX}/analysis/status/{task_v2}").json()
+    assert body_v2["result"]["prompt_version"] == "v2"
+    assert body_v2["result"]["stance"] == "BUY"
+
+    # Legacy Redis hash lacking prompt_version falls back to exact (symbol, ds) lookup
+    legacy_id = str(uuid.uuid4())
+    fake_redis.hset(
+        f"analysis_task:{legacy_id}",
+        mapping={
+            "task_id": legacy_id,
+            "symbol": "INFY",
+            "ds": "2026-12-18",
+            "status": "done",
+            "error": "",
+        },
+    )
+    legacy_body = client.get(f"{API_PREFIX}/analysis/status/{legacy_id}").json()
+    assert legacy_body["status"] == "done"
+    assert legacy_body["result"]["trade_date"] == "2026-12-18"
+    assert legacy_body["result"]["stance"] == "BUY"
+
+
+def test_status_missing_or_malformed_exact_row_does_not_fall_back_to_other_date() -> None:
+    fake_redis = fakeredis.FakeRedis(decode_responses=True)
+    now = [1_700_000_010.0]
+
+    newer_df = _analysis_ok_df("INFY", date(2026, 12, 18))
+    failed_exact_df = pd.DataFrame(
+        [
+            {
+                "symbol": "INFY",
+                "trade_date": date(2026, 12, 15),
+                "prompt_version": "v1",
+                "status": "failed",
+            }
+        ]
+    )
+    malformed_exact_df = pd.DataFrame(
+        [
+            {
+                "symbol": "INFY",
+                "trade_date": date(2026, 12, 16),
+                "prompt_version": "",
+                "status": "ok",
+                "stance": "BUY",
+            }
+        ]
+    )
+    fake_store = _FakeAnalysisStore(
+        analysis_by_symbol={
+            "INFY": pd.concat([newer_df, failed_exact_df, malformed_exact_df], ignore_index=True)
+        }
+    )
+    client = _build_client(fake_redis, fake_store, now)
+
+    cases = [
+        # Missing exact ds row in store (only 2026-12-18 exists, not 2026-12-14)
+        {"symbol": "INFY", "ds": "2026-12-14", "prompt_version": "v1"},
+        # Exact date exists under v1 only, not v9
+        {"symbol": "INFY", "ds": "2026-12-18", "prompt_version": "v9"},
+        # Task hash missing ds
+        {"symbol": "INFY", "prompt_version": "v1"},
+        # Task hash has malformed ds
+        {"symbol": "INFY", "ds": "not-a-date", "prompt_version": "v1"},
+        # Exact row is status='failed' -> analysis_df_to_summary rejects it
+        {"symbol": "INFY", "ds": "2026-12-15", "prompt_version": "v1"},
+        # Exact row has blank prompt_version -> analysis_df_to_summary rejects it
+        {"symbol": "INFY", "ds": "2026-12-16"},
+    ]
+
+    for extra in cases:
+        tid = str(uuid.uuid4())
+        fake_redis.hset(
+            f"analysis_task:{tid}",
+            mapping={"task_id": tid, "status": "done", "error": "", **extra},
+        )
+        resp = client.get(f"{API_PREFIX}/analysis/status/{tid}")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["status"] == "done"
+        assert body["result"] is None
+
+
+def test_datastore_get_analysis_exact_sql_lookup() -> None:
+    from sqlalchemy import create_engine, text
+
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                CREATE TABLE stock_analysis (
+                    symbol TEXT,
+                    trade_date DATE,
+                    prompt_version TEXT,
+                    model TEXT,
+                    status TEXT,
+                    stance TEXT,
+                    confidence_pct REAL,
+                    macro_context TEXT,
+                    company_developments TEXT,
+                    risk_adjusted_view TEXT,
+                    key_risks TEXT,
+                    cited_articles TEXT,
+                    disclaimer TEXT,
+                    input_hash TEXT,
+                    tokens_in INTEGER,
+                    tokens_out INTEGER,
+                    errors TEXT,
+                    created_at TEXT
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO stock_analysis (
+                    symbol, trade_date, prompt_version, status, stance, created_at
+                ) VALUES
+                    ('INFY', '2026-12-15', 'v1', 'ok', 'HOLD', '2026-12-15T10:00:00Z'),
+                    ('INFY', '2026-12-18', 'v1', 'ok', 'BUY', '2026-12-18T10:00:00Z'),
+                    ('INFY', '2026-12-18', 'v2', 'ok', 'SELL', '2026-12-18T11:00:00Z'),
+                    ('TCS', '2026-12-18', 'v1', 'failed', NULL, '2026-12-18T12:00:00Z')
+                """
+            )
+        )
+
+    store = DataStore(engine=engine)
+    try:
+        df_old = store.get_analysis("infy.ns", "2026-12-15", prompt_version="v1")
+        assert len(df_old) == 1
+        assert list(df_old.columns) == list(store._ANALYSIS_COLUMNS)
+        assert df_old.iloc[0]["symbol"] == "INFY"
+        assert str(df_old.iloc[0]["trade_date"]) == "2026-12-15"
+        assert df_old.iloc[0]["stance"] == "HOLD"
+
+        df_v1 = store.get_analysis("INFY", date(2026, 12, 18), prompt_version="v1")
+        assert len(df_v1) == 1
+        assert df_v1.iloc[0]["stance"] == "BUY"
+
+        df_v2 = store.get_analysis("INFY", date(2026, 12, 18), prompt_version="v2")
+        assert len(df_v2) == 1
+        assert df_v2.iloc[0]["stance"] == "SELL"
+
+        # No prompt_version -> exact (symbol, trade_date) lookup picks newest created_at
+        df_any_pv = store.get_analysis("INFY", "2026-12-18", prompt_version=None)
+        assert len(df_any_pv) == 1
+        assert df_any_pv.iloc[0]["prompt_version"] == "v2"
+
+        # Status-agnostic exact lookup returns failed row so caller validates status
+        df_failed = store.get_analysis("TCS", "2026-12-18", prompt_version="v1")
+        assert len(df_failed) == 1
+        assert df_failed.iloc[0]["status"] == "failed"
+
+        # Missing/malformed inputs return empty DataFrame with canonical columns
+        for bad_call in (
+            store.get_analysis("INFY", "2026-12-16", prompt_version="v1"),
+            store.get_analysis("INFY", "2026-12-18", prompt_version="v9"),
+            store.get_analysis("INFY", "not-a-date", prompt_version="v1"),
+            store.get_analysis("", "2026-12-18"),
+            store.get_analysis("INFY' OR '1'='1", "2026-12-18"),
+        ):
+            assert bad_call.empty
+            assert list(bad_call.columns) == list(store._ANALYSIS_COLUMNS)
+    finally:
+        store.close()

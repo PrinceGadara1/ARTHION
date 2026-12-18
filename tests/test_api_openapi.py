@@ -29,6 +29,9 @@ class _EmptyStore:
     def get_ohlcv(self, symbols, start=None, end=None) -> pd.DataFrame:
         return pd.DataFrame()
 
+    def get_recent_ohlcv(self, symbol: str, limit: int) -> pd.DataFrame:
+        return pd.DataFrame()
+
     def get_fundamentals(self, symbol: str | None = None) -> pd.DataFrame:
         return pd.DataFrame()
 

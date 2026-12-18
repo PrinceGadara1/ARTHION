@@ -7,7 +7,7 @@ from pre-computed DataStore read-only getters.
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -105,7 +105,11 @@ class StockService:
             sig_date = coerce_optional_date(sig_row.get("trade_date"))
             available_dates = [d for d in (close_date, sig_date) if d is not None]
             as_of = max(available_dates) if available_dates else None
-            is_stale = ((ref_date - as_of).days > API_STALE_DAYS) if as_of is not None else None
+            is_stale = (
+                any((ref_date - d).days > API_STALE_DAYS for d in available_dates)
+                if available_dates
+                else None
+            )
 
             items.append(
                 StockListItem(
@@ -127,11 +131,10 @@ class StockService:
         if days < 1 or days > MAX_PROFILE_DAYS:
             raise ValueError(f"days must be between 1 and {MAX_PROFILE_DAYS}, got {days}")
 
-        start_dt = datetime.now(timezone.utc) - timedelta(days=days)
-        ohlcv_df = self._store.get_ohlcv(clean_sym, start=start_dt)
+        ohlcv_df = self._store.get_recent_ohlcv(clean_sym, days)
         ohlcv_bars: list[OHLCVBar] = []
         if ohlcv_df is not None and not ohlcv_df.empty:
-            df_sorted = ohlcv_df.sort_values("timestamp").tail(days)
+            df_sorted = ohlcv_df.dropna(subset=["timestamp"]).sort_values("timestamp").tail(days)
             for row in df_sorted.to_dict(orient="records"):
                 ts = coerce_optional_datetime(row.get("timestamp"))
                 if ts is None:

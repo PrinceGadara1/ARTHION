@@ -11,12 +11,13 @@ from __future__ import annotations
 import time
 import uuid
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 
 import pandas as pd
 from fastapi import BackgroundTasks, HTTPException
 
+from config import settings
 from config.settings import SIGNAL_HORIZON_DAYS
 from src.api.rate_limit import check_rate_limit
 from src.api.schemas import (
@@ -59,6 +60,16 @@ def _decode_redis_hash(raw: dict[Any, Any]) -> dict[str, str]:
 
 def _now_iso(clock: Callable[[], float]) -> str:
     return datetime.fromtimestamp(float(clock()), tz=timezone.utc).isoformat()
+
+
+def _parse_task_ds(raw_ds: str | None) -> date | None:
+    cleaned = (raw_ds or "").strip()
+    if not cleaned:
+        return None
+    ts = pd.to_datetime(cleaned, errors="coerce")
+    if pd.isna(ts):
+        return None
+    return ts.date()
 
 
 def _format_worker_error(status: str, errors: list[str] | None) -> str:
@@ -112,13 +123,17 @@ def run_analysis_worker(
                 and hasattr(worker_store, "upsert_analysis")
             ):
                 worker_store.upsert_analysis(res.to_row())
+            done_mapping: dict[str, str] = {
+                "status": "done",
+                "error": "",
+                "updated_at": _now_iso(active_clock),
+            }
+            res_prompt_version = getattr(res, "prompt_version", None)
+            if isinstance(res_prompt_version, str) and res_prompt_version.strip():
+                done_mapping["prompt_version"] = res_prompt_version.strip()
             redis_client.hset(
                 task_key,
-                mapping={
-                    "status": "done",
-                    "error": "",
-                    "updated_at": _now_iso(active_clock),
-                },
+                mapping=done_mapping,
             )
         else:
             err_msg = _format_worker_error(res.status, res.errors)
@@ -238,18 +253,22 @@ class AnalysisService:
             self._redis.set(lock_key, new_task_id, ex=TASK_TTL_SECONDS)
 
         now_iso = _now_iso(self._clock)
+        prompt_version = str(getattr(settings, "PROMPT_VERSION", "") or "").strip()
         task_key = _task_key(new_task_id)
+        task_mapping: dict[str, str] = {
+            "task_id": new_task_id,
+            "symbol": clean_sym,
+            "ds": ds,
+            "status": "queued",
+            "error": "",
+            "created_at": now_iso,
+            "updated_at": now_iso,
+        }
+        if prompt_version:
+            task_mapping["prompt_version"] = prompt_version
         self._redis.hset(
             task_key,
-            mapping={
-                "task_id": new_task_id,
-                "symbol": clean_sym,
-                "ds": ds,
-                "status": "queued",
-                "error": "",
-                "created_at": now_iso,
-                "updated_at": now_iso,
-            },
+            mapping=task_mapping,
         )
         self._redis.expire(task_key, TASK_TTL_SECONDS)
 
@@ -265,7 +284,7 @@ class AnalysisService:
         return AnalysisGenerateResponse(task_id=new_task_id, status="queued")
 
     def get_status(self, task_id: str) -> AnalysisTaskStatusResponse:
-        """Fetch task state from Redis and attach ``get_latest_analysis`` when done."""
+        """Fetch task state from Redis and attach the task's exact analysis when done."""
         raw = self._redis.hgetall(_task_key(task_id))
         if not raw:
             raise HTTPException(status_code=404, detail=f"Analysis task {task_id} not found")
@@ -275,7 +294,15 @@ class AnalysisService:
         symbol = data.get("symbol", "")
         result = None
         if status == "done" and symbol:
-            result = analysis_df_to_summary(self._store.get_latest_analysis(symbol))
+            ds_date = _parse_task_ds(data.get("ds"))
+            if ds_date is not None:
+                prompt_version = data.get("prompt_version", "").strip() or None
+                df = self._store.get_analysis(
+                    symbol,
+                    ds_date,
+                    prompt_version=prompt_version,
+                )
+                result = analysis_df_to_summary(df)
 
         return AnalysisTaskStatusResponse(
             task_id=data.get("task_id") or task_id,

@@ -592,3 +592,7 @@ API_CORS_ORIGINS: list[str] = [
     if origin.strip()
 ]
 API_STALE_DAYS = int(os.getenv("API_STALE_DAYS", "5"))
+_raw_api_keys = os.getenv("API_KEYS", "").strip()
+API_KEYS: frozenset[str] = frozenset(
+    k.strip() for k in _raw_api_keys.split(",") if k.strip()
+)

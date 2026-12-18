@@ -380,6 +380,37 @@ class DataStore:
 
         return df
 
+    def get_recent_ohlcv(self, symbol: str, limit: int) -> pd.DataFrame:
+        """
+        Fetch up to the latest ``limit`` OHLCV bars for a single symbol,
+        ordered ascending by ``timestamp``.
+        """
+        cols = ["symbol", "timestamp", "open", "high", "low", "close", "volume", "vwap"]
+        if symbol is None or not str(symbol).strip() or int(limit) <= 0:
+            return pd.DataFrame(columns=cols)
+        clean_sym = self._clean_symbol_filter(str(symbol))
+        if not clean_sym:
+            return pd.DataFrame(columns=cols)
+
+        stmt = text(
+            """
+            SELECT symbol, timestamp, open, high, low, close, volume, vwap
+            FROM (
+                SELECT symbol, timestamp, open, high, low, close, volume, vwap
+                FROM ohlcv
+                WHERE symbol = :symbol
+                ORDER BY timestamp DESC
+                LIMIT :limit
+            ) AS recent
+            ORDER BY timestamp ASC
+            """
+        )
+
+        with self._engine.connect() as conn:
+            df = pd.read_sql(stmt, conn, params={"symbol": clean_sym, "limit": int(limit)})
+
+        return df
+
     # -------------------------------------------------------------------------
     # Price Cache (Cache-Aside via Redis + TimescaleDB)
     # -------------------------------------------------------------------------
@@ -1235,6 +1266,49 @@ class DataStore:
         )
         return total_written
 
+    _ANALYSIS_COLUMNS = (
+        "symbol",
+        "trade_date",
+        "prompt_version",
+        "model",
+        "status",
+        "stance",
+        "confidence_pct",
+        "macro_context",
+        "company_developments",
+        "risk_adjusted_view",
+        "key_risks",
+        "cited_articles",
+        "disclaimer",
+        "input_hash",
+        "tokens_in",
+        "tokens_out",
+        "errors",
+        "created_at",
+    )
+
+    @staticmethod
+    def _coerce_trade_date(trade_date: str | date | datetime | None) -> date | None:
+        """Parse a trade_date input into a ``date`` or return ``None`` if invalid/missing."""
+        if trade_date is None or trade_date is pd.NaT:
+            return None
+        try:
+            if pd.isna(trade_date):
+                return None
+        except (TypeError, ValueError):
+            pass
+        if isinstance(trade_date, datetime):
+            return trade_date.date()
+        if isinstance(trade_date, date):
+            return trade_date
+        raw_date = str(trade_date).strip()
+        if not raw_date:
+            return None
+        ts = pd.to_datetime(raw_date, errors="coerce")
+        if pd.isna(ts):
+            return None
+        return ts.date()
+
     def _query_latest_analysis(
         self,
         symbol: str | None = None,
@@ -1248,41 +1322,68 @@ class DataStore:
         conditions: list[str] = []
         params: dict[str, Any] = {}
         if symbol is not None and symbol.strip():
-            clean_sym = symbol.strip().upper()
-            if clean_sym.endswith((".NS", ".BO")):
-                clean_sym = clean_sym[:-3]
             conditions.append("symbol = :symbol")
-            params["symbol"] = clean_sym
+            params["symbol"] = self._clean_symbol_filter(symbol)
 
         if status is not None:
             conditions.append("status = :status")
             params["status"] = status
 
         where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        cols_sql = ",\n                ".join(self._ANALYSIS_COLUMNS)
         stmt = text(
             f"""
             SELECT DISTINCT ON (symbol)
-                symbol,
-                trade_date,
-                prompt_version,
-                model,
-                status,
-                stance,
-                confidence_pct,
-                macro_context,
-                company_developments,
-                risk_adjusted_view,
-                key_risks,
-                cited_articles,
-                disclaimer,
-                input_hash,
-                tokens_in,
-                tokens_out,
-                errors,
-                created_at
+                {cols_sql}
             FROM stock_analysis
             {where_sql}
             ORDER BY symbol, trade_date DESC, created_at DESC
+            """
+        )
+
+        with self._engine.connect() as conn:
+            df = pd.read_sql(stmt, conn, params=params)
+        return df
+
+    def get_analysis(
+        self,
+        symbol: str,
+        trade_date: str | date | datetime,
+        prompt_version: str | None = None,
+    ) -> pd.DataFrame:
+        """
+        Fetch the exact ``stock_analysis`` row for ``(symbol, trade_date)`` and
+        optional ``prompt_version``.
+        """
+        cols = list(self._ANALYSIS_COLUMNS)
+        if symbol is None or not str(symbol).strip():
+            return pd.DataFrame(columns=cols)
+        clean_sym = self._clean_symbol_filter(str(symbol))
+        if not clean_sym:
+            return pd.DataFrame(columns=cols)
+
+        parsed_date = self._coerce_trade_date(trade_date)
+        if parsed_date is None:
+            return pd.DataFrame(columns=cols)
+
+        conditions = ["symbol = :symbol", "trade_date = :trade_date"]
+        params: dict[str, Any] = {
+            "symbol": clean_sym,
+            "trade_date": parsed_date,
+        }
+        if prompt_version is not None and str(prompt_version).strip():
+            conditions.append("prompt_version = :prompt_version")
+            params["prompt_version"] = str(prompt_version).strip()
+
+        cols_sql = ",\n                ".join(self._ANALYSIS_COLUMNS)
+        stmt = text(
+            f"""
+            SELECT
+                {cols_sql}
+            FROM stock_analysis
+            WHERE {' AND '.join(conditions)}
+            ORDER BY created_at DESC NULLS LAST, prompt_version DESC
+            LIMIT 1
             """
         )
 

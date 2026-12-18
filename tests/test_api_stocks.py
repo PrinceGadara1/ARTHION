@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 from config.settings import API_PREFIX, API_STALE_DAYS, SEBI_DISCLAIMER, SIGNAL_HORIZON_DAYS
 from src.api.deps import get_store
 from src.api.main import create_app
+from src.database.data_store import DataStore
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -54,6 +55,14 @@ class _FakeStockStore:
         self.calls.append(("get_ohlcv", symbols))
         key = str(symbols).upper()
         return self._ohlcv.get(key, pd.DataFrame())
+
+    def get_recent_ohlcv(self, symbol: str, limit: int) -> pd.DataFrame:
+        self.calls.append(("get_recent_ohlcv", (symbol, limit)))
+        key = str(symbol).strip().upper().removesuffix(".NS")
+        df = self._ohlcv.get(key, pd.DataFrame())
+        if df.empty or limit <= 0:
+            return pd.DataFrame()
+        return df.dropna(subset=["timestamp"]).sort_values("timestamp").tail(limit).reset_index(drop=True)
 
     def get_fundamentals(self, symbol: str | None = None) -> pd.DataFrame:
         self.calls.append(("get_fundamentals", symbol))
@@ -192,6 +201,69 @@ def test_list_stocks_bulk_no_n_plus_one_and_handles_missing_data() -> None:
     assert ltim["risk_rating"] is None
     assert ltim["as_of"] is None
     assert ltim["is_stale"] is None
+
+
+def test_list_stocks_staleness_flags_any_stale_component() -> None:
+    today_ist = datetime.now(IST).date()
+    fresh_date = today_ist
+    stale_date = today_ist - timedelta(days=API_STALE_DAYS + 2)
+
+    closes_df = pd.DataFrame(
+        [
+            # Fresh close + stale signal -> is_stale True
+            {"symbol": "INFY", "trade_date": fresh_date, "close": 1900.0, "prev_close": 1880.0},
+            # Stale close + fresh signal -> is_stale True
+            {"symbol": "TCS", "trade_date": stale_date, "close": 4000.0, "prev_close": 3950.0},
+            # Both fresh -> is_stale False
+            {"symbol": "RELIANCE", "trade_date": fresh_date, "close": 1250.0, "prev_close": 1240.0},
+            # Only fresh close -> is_stale False
+            {"symbol": "WIPRO", "trade_date": fresh_date, "close": 300.0, "prev_close": 295.0},
+            # Only stale close -> is_stale True
+            {"symbol": "HDFCBANK", "trade_date": stale_date, "close": 1700.0, "prev_close": 1690.0},
+        ]
+    )
+    signals_df = pd.DataFrame(
+        [
+            {"symbol": "INFY", "trade_date": stale_date, "horizon_days": SIGNAL_HORIZON_DAYS, "signal": "BUY", "confidence": 0.80, "risk_rating": "Low"},
+            {"symbol": "TCS", "trade_date": fresh_date, "horizon_days": SIGNAL_HORIZON_DAYS, "signal": "BUY", "confidence": 0.85, "risk_rating": "Low"},
+            {"symbol": "RELIANCE", "trade_date": fresh_date, "horizon_days": SIGNAL_HORIZON_DAYS, "signal": "HOLD", "confidence": 0.70, "risk_rating": "Medium"},
+            # Only fresh signal -> is_stale False
+            {"symbol": "SBIN", "trade_date": fresh_date, "horizon_days": SIGNAL_HORIZON_DAYS, "signal": "BUY", "confidence": 0.75, "risk_rating": "Medium"},
+            # Only stale signal -> is_stale True
+            {"symbol": "ICICIBANK", "trade_date": stale_date, "horizon_days": SIGNAL_HORIZON_DAYS, "signal": "SELL", "confidence": 0.65, "risk_rating": "Medium"},
+        ]
+    )
+
+    client = _make_client(_FakeStockStore(latest_closes=closes_df, latest_signals=signals_df))
+    resp = client.get(f"{API_PREFIX}/stocks")
+    assert resp.status_code == 200
+    by_sym = {item["symbol"]: item for item in resp.json()["stocks"]}
+
+    assert by_sym["INFY"]["as_of"] == fresh_date.isoformat()
+    assert by_sym["INFY"]["is_stale"] is True
+
+    assert by_sym["TCS"]["as_of"] == fresh_date.isoformat()
+    assert by_sym["TCS"]["is_stale"] is True
+
+    assert by_sym["RELIANCE"]["as_of"] == fresh_date.isoformat()
+    assert by_sym["RELIANCE"]["is_stale"] is False
+
+    assert by_sym["WIPRO"]["is_stale"] is False
+    assert by_sym["HDFCBANK"]["is_stale"] is True
+    assert by_sym["SBIN"]["is_stale"] is False
+    assert by_sym["ICICIBANK"]["is_stale"] is True
+
+    # Both missing -> is_stale None
+    assert by_sym["LTIM"]["as_of"] is None
+    assert by_sym["LTIM"]["is_stale"] is None
+
+    # Screener shares StockListItem staleness calculation
+    scr_resp = client.get(f"{API_PREFIX}/screener?min_signal=BUY")
+    assert scr_resp.status_code == 200
+    scr_by_sym = {item["symbol"]: item for item in scr_resp.json()["stocks"]}
+    assert scr_by_sym["INFY"]["is_stale"] is True
+    assert scr_by_sym["TCS"]["is_stale"] is True
+    assert scr_by_sym["SBIN"]["is_stale"] is False
 
 
 def test_get_profile_ok_and_nan_coercion() -> None:
@@ -491,3 +563,135 @@ def test_get_profile_newer_failed_or_skipped_never_hides_older_ok_analysis() -> 
     assert body["analysis"]["prompt_version"] == "v1"
     assert body["analysis"]["stance"] == "BUY"
     assert body["analysis"]["macro_context"] == "Newest created_at ok on Dec 18."
+
+
+def test_ohlcv_days_returns_last_n_trading_bars_independent_of_calendar_gaps() -> None:
+    # 105 weekday-only bars stored at 18:30 UTC (IST midnight) in 2024, spanning weekends
+    # and well over 2 years older than 2026-12-18.
+    b_dates = pd.bdate_range("2024-01-02", periods=105, freq="B")
+    timestamps = [
+        datetime(d.year, d.month, d.day, 18, 30, tzinfo=timezone.utc) - timedelta(days=1)
+        for d in b_dates
+    ]
+    ohlcv_df = pd.DataFrame(
+        [
+            {
+                "symbol": "TCS",
+                "timestamp": ts,
+                "open": 3800.0 + idx,
+                "high": 3810.0 + idx,
+                "low": 3790.0 + idx,
+                "close": 3805.0 + idx,
+                "volume": 100000 + idx,
+                "vwap": 3802.0 + idx,
+            }
+            for idx, ts in enumerate(timestamps)
+        ]
+    )
+
+    client = _make_client(_FakeStockStore(ohlcv_by_symbol={"TCS": ohlcv_df}))
+
+    # days=90 returns 90 actual bars (not ~63 weekday bars and not 0 due to 2024 dates)
+    resp_90 = client.get(f"{API_PREFIX}/stocks/TCS/ohlcv?days=90")
+    assert resp_90.status_code == 200
+    body_90 = resp_90.json()
+    assert body_90["days"] == 90
+    assert body_90["count"] == 90
+    assert len(body_90["bars"]) == 90
+    # Strictly ascending and matches the newest 90 bars (indices 15..104)
+    returned_ts = [bar["timestamp"] for bar in body_90["bars"]]
+    assert returned_ts == sorted(returned_ts)
+    assert body_90["bars"][0]["close"] == 3805.0 + 15
+    assert body_90["bars"][-1]["close"] == 3805.0 + 104
+
+    # Profile endpoint uses the exact same trading-bar count semantics
+    prof_90 = client.get(f"{API_PREFIX}/stocks/TCS?days=90")
+    assert prof_90.status_code == 200
+    assert len(prof_90.json()["ohlcv"]) == 90
+    assert prof_90.json()["ohlcv"][0]["close"] == 3805.0 + 15
+    assert prof_90.json()["ohlcv"][-1]["close"] == 3805.0 + 104
+
+    # days=1 returns the single latest bar even though it is years older than 24h
+    resp_1 = client.get(f"{API_PREFIX}/stocks/TCS/ohlcv?days=1")
+    assert resp_1.status_code == 200
+    body_1 = resp_1.json()
+    assert body_1["days"] == 1
+    assert body_1["count"] == 1
+    assert len(body_1["bars"]) == 1
+    assert body_1["bars"][0]["close"] == 3805.0 + 104
+
+    prof_1 = client.get(f"{API_PREFIX}/stocks/TCS?days=1")
+    assert prof_1.status_code == 200
+    assert len(prof_1.json()["ohlcv"]) == 1
+    assert prof_1.json()["ohlcv"][0]["close"] == 3805.0 + 104
+
+    # Requesting more bars than available (days=750 with 105 bars) returns all 105 bars
+    resp_750 = client.get(f"{API_PREFIX}/stocks/TCS/ohlcv?days=750")
+    assert resp_750.status_code == 200
+    body_750 = resp_750.json()
+    assert body_750["days"] == 750
+    assert body_750["count"] == 105
+    assert len(body_750["bars"]) == 105
+    assert body_750["bars"][0]["close"] == 3805.0
+    assert body_750["bars"][-1]["close"] == 3805.0 + 104
+
+
+def test_datastore_get_recent_ohlcv_sql_limit_and_ordering() -> None:
+    from sqlalchemy import create_engine, text
+
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                CREATE TABLE ohlcv (
+                    symbol TEXT,
+                    timestamp TEXT,
+                    open REAL,
+                    high REAL,
+                    low REAL,
+                    close REAL,
+                    volume INTEGER,
+                    vwap REAL
+                )
+                """
+            )
+        )
+        rows = [
+            ("INFY", "2024-01-01T18:30:00+00:00", 100.0, 102.0, 99.0, 101.0, 1000, 100.5),
+            ("INFY", "2024-01-02T18:30:00+00:00", 101.0, 103.0, 100.0, 102.0, 1100, 101.5),
+            # Holiday / weekend gap
+            ("INFY", "2024-01-07T18:30:00+00:00", 102.0, 105.0, 101.0, 104.0, 1200, 103.0),
+            ("INFY", "2024-01-08T18:30:00+00:00", 104.0, 106.0, 103.0, 105.0, 1300, 104.5),
+            ("TCS", "2024-01-09T18:30:00+00:00", 4000.0, 4010.0, 3990.0, 4005.0, 500, 4002.0),
+        ]
+        for sym, ts, o, h, l, c, v, vw in rows:
+            conn.execute(
+                text(
+                    "INSERT INTO ohlcv VALUES (:s, :ts, :o, :h, :l, :c, :v, :vw)"
+                ),
+                {"s": sym, "ts": ts, "o": o, "h": h, "l": l, "c": c, "v": v, "vw": vw},
+            )
+
+    store = DataStore(engine=engine)
+    try:
+        df_2 = store.get_recent_ohlcv("infy.ns", 2)
+        assert len(df_2) == 2
+        assert list(df_2["close"]) == [104.0, 105.0]
+        assert list(df_2["timestamp"]) == [
+            "2024-01-07T18:30:00+00:00",
+            "2024-01-08T18:30:00+00:00",
+        ]
+
+        df_1 = store.get_recent_ohlcv("INFY", 1)
+        assert len(df_1) == 1
+        assert df_1.iloc[0]["close"] == 105.0
+
+        df_all = store.get_recent_ohlcv("INFY", 90)
+        assert len(df_all) == 4
+        assert list(df_all["close"]) == [101.0, 102.0, 104.0, 105.0]
+
+        assert store.get_recent_ohlcv("INFY", 0).empty
+        assert store.get_recent_ohlcv("", 10).empty
+    finally:
+        store.close()

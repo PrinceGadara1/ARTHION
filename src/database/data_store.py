@@ -1465,6 +1465,125 @@ class DataStore:
             df = pd.read_sql(stmt, conn, params=params)
         return df
 
+    # -------------------------------------------------------------------------
+    # Read-Only API Getters (Step 3.1, TimescaleDB)
+    # -------------------------------------------------------------------------
+    @staticmethod
+    def _clean_symbol_filter(symbol: str) -> str:
+        clean_sym = symbol.strip().upper()
+        if clean_sym.endswith((".NS", ".BO")):
+            clean_sym = clean_sym[:-3]
+        return clean_sym
+
+    def get_latest_closes(
+        self,
+        symbols: str | list[str] | tuple[str, ...] | set[str] | None = None,
+    ) -> pd.DataFrame:
+        """
+        Fetch the latest close, previous close, and IST trade_date per symbol
+        from ohlcv in a single SQL query (no per-symbol loops).
+        """
+        cols = ["symbol", "trade_date", "close", "prev_close"]
+        where_sql = ""
+        params: dict[str, Any] = {}
+
+        if symbols is not None:
+            if isinstance(symbols, str):
+                sym_list = [self._clean_symbol_filter(symbols)] if symbols.strip() else []
+            else:
+                sym_list = [
+                    self._clean_symbol_filter(str(s))
+                    for s in symbols
+                    if str(s).strip()
+                ]
+            if not sym_list:
+                return pd.DataFrame(columns=cols)
+            where_sql = "WHERE symbol = ANY(:symbols)"
+            params["symbols"] = sym_list
+
+        stmt = text(
+            f"""
+            WITH ranked AS (
+                SELECT
+                    symbol,
+                    (timestamp AT TIME ZONE 'Asia/Kolkata')::date AS trade_date,
+                    close,
+                    LAG(close) OVER (PARTITION BY symbol ORDER BY timestamp) AS prev_close,
+                    ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY timestamp DESC) AS rn
+                FROM ohlcv
+                {where_sql}
+            )
+            SELECT symbol, trade_date, close, prev_close
+            FROM ranked
+            WHERE rn = 1
+            ORDER BY symbol
+            """
+        )
+
+        with self._engine.connect() as conn:
+            df = pd.read_sql(stmt, conn, params=params)
+        return df
+
+    def get_fundamentals(self, symbol: str | None = None) -> pd.DataFrame:
+        """
+        Fetch fundamentals rows from TimescaleDB in a single SQL query,
+        optionally filtered by symbol.
+        """
+        where_sql = ""
+        params: dict[str, Any] = {}
+        if symbol is not None and symbol.strip():
+            where_sql = "WHERE symbol = :symbol"
+            params["symbol"] = self._clean_symbol_filter(symbol)
+
+        stmt = text(
+            f"""
+            SELECT symbol, pe_ratio, pb_ratio, market_cap, roe, debt_equity, updated_at
+            FROM fundamentals
+            {where_sql}
+            ORDER BY symbol
+            """
+        )
+
+        with self._engine.connect() as conn:
+            df = pd.read_sql(stmt, conn, params=params)
+        return df
+
+    def get_latest_indicators(self, symbol: str | None = None) -> pd.DataFrame:
+        """
+        Fetch the latest technical_indicators row per symbol from TimescaleDB
+        in a single SQL query, optionally filtered by symbol.
+        """
+        where_sql = ""
+        params: dict[str, Any] = {}
+        if symbol is not None and symbol.strip():
+            where_sql = "WHERE symbol = :symbol"
+            params["symbol"] = self._clean_symbol_filter(symbol)
+
+        stmt = text(
+            f"""
+            SELECT DISTINCT ON (symbol)
+                symbol,
+                timestamp,
+                sma_20,
+                sma_50,
+                sma_200,
+                rsi_14,
+                macd,
+                macd_signal,
+                macd_hist,
+                bb_upper,
+                bb_middle,
+                bb_lower
+            FROM technical_indicators
+            {where_sql}
+            ORDER BY symbol, timestamp DESC
+            """
+        )
+
+        with self._engine.connect() as conn:
+            df = pd.read_sql(stmt, conn, params=params)
+        return df
+
     def check_connection(self) -> dict[str, Any]:
         """
         Verify connectivity status across all three backing stores.

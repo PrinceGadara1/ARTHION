@@ -493,3 +493,18 @@ GROUP_ALIASES: dict[str, list[str]] = {
     "TATA": ["TCS", "TATACONSUM", "TMPV", "TATASTEEL", "TITAN"],
     "HDFC": ["HDFCBANK", "HDFCLIFE"],
 }
+
+# ---------------------------------------------------------------------------
+# Step 3.1 — FastAPI Serving Layer
+# ---------------------------------------------------------------------------
+API_PREFIX = os.getenv("API_PREFIX", "/api/v1")
+API_RATE_LIMIT_PER_MIN = int(os.getenv("API_RATE_LIMIT_PER_MIN", "100"))
+_DEFAULT_API_CORS_ORIGINS = (
+    "http://localhost,http://localhost:3000,http://localhost:5173,http://localhost:8000"
+)
+API_CORS_ORIGINS: list[str] = [
+    origin.strip()
+    for origin in os.getenv("API_CORS_ORIGINS", _DEFAULT_API_CORS_ORIGINS).split(",")
+    if origin.strip()
+]
+API_STALE_DAYS = int(os.getenv("API_STALE_DAYS", "5"))

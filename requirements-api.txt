@@ -1,0 +1,4 @@
+# Phase 3 — FastAPI Serving Layer
+fastapi
+uvicorn[standard]
+httpx  # required by starlette/fastapi TestClient

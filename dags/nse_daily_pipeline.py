@@ -30,9 +30,8 @@ Task graph:
        |
   T6 update_redis
 
-  * fetch_fundamentals runs only on Fridays; on other days @task.short_circuit
-    skips it.  store uses trigger_rule="none_failed" so the Friday
-    short-circuit does not block it.
+  * fetch_fundamentals runs only on Fridays; on other days it returns None.
+    store uses trigger_rule="none_failed".
 
 T7 (on_failure_callback):
   A trailing "one_failed" alert task is intentionally NOT used.
@@ -44,6 +43,8 @@ T7 (on_failure_callback):
 """
 
 from __future__ import annotations
+
+from datetime import date, timedelta
 
 import pendulum
 
@@ -172,22 +173,19 @@ def nse_daily_pipeline():
 
     # ------------------------------------------------------------------
     # T2 -- fetch_fundamentals (Fridays only)
-    # Short-circuits on non-Friday days; store uses none_failed so the
-    # skip never blocks the pipeline.
-    # Returns: str path OR False (short-circuit value)
+    # Returns: str path on Fridays, or None on non-Friday days.
     # ------------------------------------------------------------------
-    @task.short_circuit(task_id="fetch_fundamentals", ignore_downstream_trigger_rules=False)
-    def fetch_fundamentals() -> "str | bool":
+    @task(task_id="fetch_fundamentals")
+    def fetch_fundamentals() -> str | None:
         ctx = get_current_context()
         ds: str = ctx["ds"]
-        # logical_date is the trigger timestamp; .weekday() 4 == Friday
-        logical_date = ctx["logical_date"]
-        if logical_date.weekday() != 4:   # 0=Mon ... 4=Fri ... 6=Sun
+        weekday = date.fromisoformat(ds).weekday()
+        if weekday != 4:   # 0=Mon ... 4=Fri ... 6=Sun
             logger.info(
                 "fetch_fundamentals: ds=%s weekday=%d -- skipping (not Friday)",
-                ds, logical_date.weekday(),
+                ds, weekday,
             )
-            return False   # short-circuit: skip this task + its dependents
+            return None
         return fetch_fundamentals_task(ds)
 
     # ------------------------------------------------------------------
@@ -223,7 +221,7 @@ def nse_daily_pipeline():
     @task(task_id="store", trigger_rule=TriggerRule.NONE_FAILED)
     def store(
         _ohlcv_path: str,
-        _fundamentals_path,   # str on Friday, False on other days
+        _fundamentals_path: str | None,   # str on Friday, None on other days
         _news_path: str,
         _indicators_path: str,
     ) -> dict:
@@ -264,25 +262,97 @@ def nse_daily_pipeline():
     redis_res = update_redis(store_counts)
 
     # ------------------------------------------------------------------
-    # T7..T10 -- Step 2.2 / 2.3 / 2.4 downstream ML & LLM stages
+    # T7..T13 -- Index refresh, NLP scoring/aggregation, RAG & ML/LLM
     # ------------------------------------------------------------------
+    @task(task_id="refresh_index")
+    def refresh_index(_redis_res: dict) -> dict:
+        from src.data_ingestion.backfill_history import refresh_index_csv
+
+        ctx = get_current_context()
+        ds: str = ctx["ds"]
+        return refresh_index_csv(ds)
+
+    @task(task_id="score_news", trigger_rule=TriggerRule.NONE_FAILED)
+    def score_news(_idx_refresh_res: dict) -> dict:
+        """Score unscored MongoDB news articles; warn without blocking signals."""
+        ctx = get_current_context()
+        ds: str = ctx["ds"]
+        try:
+            from src.nlp.score_news import main as score_news_main
+
+            return score_news_main([])
+        except Exception as exc:
+            notify(
+                subject=f"[WARN] nse_daily_pipeline / score_news -- {ds}",
+                body=f"score_news raised {type(exc).__name__}: {exc}",
+                level="warning",
+            )
+            return {"ds": ds, "status": "warn", "error": str(exc)}
+
+    @task(task_id="aggregate_sentiment", trigger_rule=TriggerRule.NONE_FAILED)
+    def aggregate_sentiment(_score_res: dict) -> dict:
+        """Aggregate daily sentiment for ds; warn without blocking signals."""
+        ctx = get_current_context()
+        ds: str = ctx["ds"]
+        try:
+            from src.nlp.aggregate import main as aggregate_main
+
+            return aggregate_main(["--ds", ds])
+        except Exception as exc:
+            notify(
+                subject=f"[WARN] nse_daily_pipeline / aggregate_sentiment -- {ds}",
+                body=f"aggregate_sentiment raised {type(exc).__name__}: {exc}",
+                level="warning",
+            )
+            return {"ds": ds, "status": "warn", "error": str(exc)}
+
     @task(task_id="index_news", trigger_rule=TriggerRule.NONE_FAILED)
-    def index_news(_redis_res: dict) -> dict:
+    def index_news(_agg_res: dict) -> dict:
+        from config.settings import RAG_LOOKBACK_DAYS
         from src.rag.index_news import main as index_news_main
 
         ctx = get_current_context()
         ds: str = ctx["ds"]
-        rc = index_news_main(["--since", ds])
+        since_ds = (date.fromisoformat(ds) - timedelta(days=RAG_LOOKBACK_DAYS)).isoformat()
+        rc = index_news_main(["--since", since_ds])
         if rc != 0:
             raise RuntimeError(f"index_news failed with exit code {rc} for ds={ds}")
-        return {"ds": ds, "status": "ok"}
+        return {"ds": ds, "since": since_ds, "status": "ok"}
 
     @task(task_id="generate_signals", trigger_rule=TriggerRule.NONE_FAILED)
-    def generate_signals(_idx_res: dict) -> dict:
+    def generate_signals(_agg_res: dict) -> dict:
+        import pandas as pd
+
+        from src.database.data_store import DataStore
         from src.signals.generate_signals import main as generate_signals_main
 
         ctx = get_current_context()
         ds: str = ctx["ds"]
+        try:
+            with DataStore() as store:
+                flows = store.get_fii_dii()
+            if flows is None or flows.empty:
+                notify(
+                    subject=f"[WARN] nse_daily_pipeline / generate_signals -- {ds}",
+                    body=f"FII/DII flows table is empty as of {ds}.",
+                    level="warning",
+                )
+            else:
+                newest = pd.to_datetime(flows["trade_date"]).dt.date.max()
+                age_days = (date.fromisoformat(ds) - newest).days
+                if age_days > 5:
+                    notify(
+                        subject=f"[WARN] nse_daily_pipeline / generate_signals -- {ds}",
+                        body=f"FII/DII flows stale: newest trade_date={newest} ({age_days} days old > 5).",
+                        level="warning",
+                    )
+        except Exception as exc:
+            notify(
+                subject=f"[WARN] nse_daily_pipeline / generate_signals -- {ds}",
+                body=f"Failed checking FII/DII freshness: {type(exc).__name__}: {exc}",
+                level="warning",
+            )
+
         rc = generate_signals_main(["--ds", ds])
         if rc != 0:
             raise RuntimeError(f"generate_signals failed with exit code {rc} for ds={ds}")
@@ -300,7 +370,7 @@ def nse_daily_pipeline():
         return {"ds": ds, "status": "ok"}
 
     @task(task_id="analyze_all", retries=0, trigger_rule=TriggerRule.NONE_FAILED)
-    def run_analyze_all(_pred_res: dict) -> dict:
+    def run_analyze_all(_pred_res: dict, _idx_res: dict) -> dict:
         """Isolated LLM stage: failures notify via notify() but keep the DAG green."""
         ctx = get_current_context()
         ds: str = ctx["ds"]
@@ -324,10 +394,13 @@ def nse_daily_pipeline():
             )
         return summary
 
-    idx_res = index_news(redis_res)
-    sig_res = generate_signals(idx_res)
+    idx_refresh_res = refresh_index(redis_res)
+    score_res = score_news(idx_refresh_res)
+    agg_res = aggregate_sentiment(score_res)
+    idx_res = index_news(agg_res)
+    sig_res = generate_signals(agg_res)
     pred_res = predict_prices(sig_res)
-    run_analyze_all(pred_res)
+    run_analyze_all(pred_res, idx_res)
 
     # Enforce that check_trading_day gates all parallel fetches
     trading_gate >> [ohlcv_path, fundamentals_res, news_path]

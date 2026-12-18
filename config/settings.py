@@ -94,6 +94,14 @@ RSS_FEEDS = [    ## RSS=Really Simple Syndication= web technology that automatic
         "source": "Business Standard",
         "url": "https://www.business-standard.com/rss/markets-106.rss",
     },
+    {
+        "source": "Livemint",
+        "url": "https://www.livemint.com/rss/markets",
+    },
+    {
+        "source": "The Hindu BusinessLine",
+        "url": "https://www.thehindubusinessline.com/markets/feeder/default.rss",
+    },
 ]
 
 NEWS_RETRY_ATTEMPTS = 4

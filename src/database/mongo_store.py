@@ -27,7 +27,7 @@ def get_client() -> MongoClient:
     global _client
     if _client is None:
         _client = MongoClient(MONGO_URI)
-        logger.info("Initialized MongoClient singleton connected to %s", MONGO_URI)
+        logger.info("Initialized MongoClient singleton connected to %s", MONGO_URI.split("@")[-1])
     return _client
 
 

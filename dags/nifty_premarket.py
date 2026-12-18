@@ -7,7 +7,7 @@ pipeline running at 08:30 IST Monday-Friday.
 Task graph:
   check_trading_day (ShortCircuit)
        |
-  load_macro -> predict_nifty -> nifty_narrative (retries=0, non-fatal)
+  [load_macro, refresh_index] -> predict_nifty -> nifty_narrative (retries=0, non-fatal)
 """
 
 from __future__ import annotations
@@ -79,8 +79,24 @@ def nifty_premarket():
             raise RuntimeError(f"load_macro failed for ds={ds}: {summary['failed_series']}")
         return summary
 
+    @task(task_id="refresh_index")
+    def run_refresh_index() -> dict:
+        from datetime import date, timedelta
+        from src.data_ingestion.backfill_history import refresh_index_csv
+
+        ctx = get_current_context()
+        ds: str = ctx["ds"]
+        prev_day = date.fromisoformat(ds) - timedelta(days=1)
+        for _ in range(30):
+            if is_trading_day(prev_day.isoformat()):
+                break
+            prev_day -= timedelta(days=1)
+        else:
+            raise RuntimeError(f"No previous trading day found within 30 days before {ds}")
+        return refresh_index_csv(ds, required_date=prev_day.isoformat())
+
     @task(task_id="predict_nifty", trigger_rule=TriggerRule.NONE_FAILED)
-    def run_predict_nifty(_macro_summary: dict) -> dict:
+    def run_predict_nifty(_macro_summary: dict, _index_summary: dict) -> dict:
         from src.nifty.run_nifty import predict_nifty_for_ds
 
         ctx = get_current_context()
@@ -114,9 +130,10 @@ def nifty_premarket():
 
     gate = check_trading_day()
     macro_res = run_load_macro()
-    pred_res = run_predict_nifty(macro_res)
+    index_res = run_refresh_index()
+    pred_res = run_predict_nifty(macro_res, index_res)
     run_nifty_narrative(pred_res)
-    gate >> macro_res
+    gate >> [macro_res, index_res]
 
 
 nifty_premarket()

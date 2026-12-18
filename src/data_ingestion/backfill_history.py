@@ -207,17 +207,19 @@ def _atomic_write_csv(df: pd.DataFrame, csv_path: Path) -> None:
 def refresh_index_csv(
     ds: str,
     period: str = "1mo",
+    required_date: str | None = None,
     *,
     csv_path: Path | None = None,
     fetcher: Callable[[str, str], pd.DataFrame | None] | None = None,
 ) -> dict[str, Any]:
     """
     Fetch NIFTY_INDEX_TICKER for ``period``, merge into nifty50_index.csv
-    (deduping on trade_date, keeping newest), require a bar for ``ds``,
-    and write atomically. Never shortens existing history; leaves the file
-    untouched and raises on fetch or validation failure.
+    (deduping on trade_date, keeping newest), require a bar for ``required_date``
+    (default ``ds``), and write atomically. Never shortens existing history;
+    leaves the file untouched and raises on fetch or validation failure.
     """
-    required_date = date.fromisoformat(ds)
+    req_ds = required_date or ds
+    req_dt = date.fromisoformat(req_ds)
     index_ticker = settings.NIFTY_INDEX_TICKER
     target_path = csv_path or (settings.PROCESSED_DATA_DIR / "nifty50_index.csv")
     fetch_fn = fetcher or fetch_yfinance_history
@@ -231,16 +233,17 @@ def refresh_index_csv(
         raise ValueError(f"Mapped index DataFrame is empty for {index_ticker} (period={period})")
 
     merged = _merge_index_frames(new_df, target_path)
-    if required_date not in set(merged["trade_date"]):
+    if req_dt not in set(merged["trade_date"]):
         raise ValueError(
-            f"Index data for {index_ticker} missing required bar for {required_date.isoformat()}"
+            f"Index data for {index_ticker} missing required bar for {req_dt.isoformat()}"
         )
 
     _atomic_write_csv(merged, target_path)
     logger.info(
-        "%-14s refreshed ds=%s rows=%5d range=%s..%s saved=%s",
+        "%-14s refreshed ds=%s required_date=%s rows=%5d range=%s..%s saved=%s",
         index_ticker,
         ds,
+        req_ds,
         len(merged),
         merged["trade_date"].min(),
         merged["trade_date"].max(),
@@ -248,6 +251,7 @@ def refresh_index_csv(
     )
     return {
         "ds": ds,
+        "required_date": req_ds,
         "ticker": index_ticker,
         "rows": len(merged),
         "last_date": merged["trade_date"].max().isoformat(),

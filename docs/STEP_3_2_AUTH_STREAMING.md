@@ -66,6 +66,7 @@ All defaults live in `config/settings.py`.
 | `quota:{uid}:{YYYYMMDD}` | Counter | Integer count | `48h` (set when `count == 1`) | IST daily signal quota for `free` tier (`premium` bypasses) |
 | `rl:{ip}:{window}` | Counter | Integer count | `60s` (`window = int(now // 60)`) | Per-IP rate limit (`100/min`); fails open if Redis is down; `/health` exempt |
 | `rl_analysis:user:{id}:{window}` | Counter | Integer count | `3600s` (`window = int(now // 3600)`) | Per-user on-demand LLM cap (`5/hr`) on `POST /analysis/generate` |
+| `wsticket:{ticket}` | String | `str(user_id)` | `30s` (`WS_TICKET_TTL_SECONDS`) | Single-use browser WebSocket auth ticket; consumed atomically via `GETDEL` |
 | `price:{SYMBOL}` | String | Float string | `60s` (`PRICE_TTL_SECONDS`) | Latest cached price snapshot (also read on WS subscribe) |
 | `prices:{SYMBOL}` | Pub/Sub | JSON tick | n/a | Live price broadcast channel (plural) |
 
@@ -85,6 +86,7 @@ REST routes are mounted under `{API_PREFIX}` (`/api/v1`); the WebSocket route is
 | `POST /api/v1/auth/refresh` | Valid `refresh_token` body | 100/min per IP; single-use `GETDEL` |
 | `POST /api/v1/auth/logout` | `require_user` | 100/min per IP; revokes access `jti` (+ optional refresh) |
 | `GET /api/v1/auth/me` | `require_user` | 100/min per IP |
+| `POST /api/v1/auth/ws-ticket` | `require_user` | 100/min per IP; single-use ticket (`30s` TTL) |
 | `GET /api/v1/stocks` | Public | 100/min per IP |
 | `GET /api/v1/stocks/{symbol}` | Public | 100/min per IP |
 | `GET /api/v1/stocks/{symbol}/ohlcv` | Public | 100/min per IP |
@@ -94,7 +96,7 @@ REST routes are mounted under `{API_PREFIX}` (`/api/v1`); the WebSocket route is
 | `GET /api/v1/stocks/{symbol}/signal` | `require_user_metered` | `free`: `50`/day IST (`429` + `X-RateLimit-Daily-*` & `Retry-After`); `premium`: unlimited |
 | `POST /api/v1/analysis/generate` | `require_premium` | `401` anon / `403` free; `5`/hr cap keyed by `user:{id}` |
 | `GET /api/v1/analysis/status/{task_id}` | `require_premium` | `401` anon / `403` free; 100/min per IP |
-| `WS /ws/prices?token=<access>[&symbols=A,B]` | Pre-accept access JWT | Invalid/missing/revoked token -> close `1008`; max `200` conns (`1013`), `10` symbols/client |
+| `WS /ws/prices?ticket=<t>` or `?token=<access>` `[&symbols=A,B]` | Origin check + pre-accept ticket (`GETDEL`) or access JWT | Disallowed `Origin` or bad/used/expired ticket/token -> close `1008`; max `200` conns (`1013`), `10` symbols/client |
 
 ---
 
@@ -116,10 +118,14 @@ REST routes are mounted under `{API_PREFIX}` (`/api/v1`); the WebSocket route is
 
 ## 5. WebSocket Message Contract
 
-Endpoint: `ws://<host>:8000/ws/prices?token=<access JWT>[&symbols=RELIANCE,TCS]`
+Endpoint: `ws://<host>:8000/ws/prices?ticket=<t>[&symbols=RELIANCE,TCS]` (browser flow) or `?token=<access JWT>` (non-browser/loadtest flow).
 
+- **WebSocket auth & Origin check (before `accept()`)**:
+  - **Origin header**: if `Origin` is present and not listed in `WS_ALLOWED_ORIGINS` (defaults to `API_CORS_ORIGINS`), close with `1008` before consuming any ticket. Missing `Origin` (non-browser clients such as Locust/Python) is allowed.
+  - **Ticket flow (browser)**: call `POST /api/v1/auth/ws-ticket` (authenticated) → returns `{"ticket": "<token_urlsafe(32)>", "expires_in": 30}` stored at Redis `wsticket:{ticket}` = `user_id` (TTL `WS_TICKET_TTL_SECONDS=30`). On connect, `stream.py` consumes it atomically via `GETDEL` and verifies the user is still active in PostgreSQL.
+  - **Token flow (CLI/loadtest)**: `?token=<access JWT>` remains supported and runs the same signature/expiry/blacklist/active-user checks.
 - **Handshake close codes**:
-  - `1008` (Policy Violation): missing, invalid, expired, revoked, wrong-type token, or inactive user.
+  - `1008` (Policy Violation): disallowed `Origin`, missing/invalid/expired/reused ticket, invalid/expired/revoked/wrong-type token, or inactive user.
   - `1013` (Try Again Later): `WS_MAX_CONNECTIONS` (`200`) reached.
   - `1001` (Going Away): idle timeout (`WS_PONG_TIMEOUT_SECONDS = 60s` with no inbound message).
 - **Client → Server messages** (JSON objects; invalid JSON/actions/symbols return `{"error": ...}` and keep the socket open):

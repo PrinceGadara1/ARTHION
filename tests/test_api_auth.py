@@ -283,3 +283,28 @@ def test_auth_deps_missing_bad_header_and_inactive_user(auth_env) -> None:
         ).status_code
         == 401
     )
+
+
+def test_ws_ticket_requires_auth_and_stores_redis_key(auth_env) -> None:
+    client, _store, fake_redis, _clock = auth_env
+
+    anon = client.post(f"{API_PREFIX}/auth/ws-ticket")
+    assert anon.status_code == 401
+    assert anon.headers.get("www-authenticate") == "Bearer"
+
+    assert _register(client).status_code == 201
+    pair = _login(client).json()
+    resp = client.post(
+        f"{API_PREFIX}/auth/ws-ticket",
+        headers={"Authorization": f"Bearer {pair['access_token']}"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    ticket = body["ticket"]
+    assert isinstance(ticket, str) and len(ticket) >= 32
+    assert body["expires_in"] == settings.WS_TICKET_TTL_SECONDS
+
+    key = f"wsticket:{ticket}"
+    assert fake_redis.get(key) == "1"
+    ttl = fake_redis.ttl(key)
+    assert 0 < ttl <= settings.WS_TICKET_TTL_SECONDS

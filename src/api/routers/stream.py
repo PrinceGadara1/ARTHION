@@ -1,8 +1,9 @@
 """
 src/api/routers/stream.py
 
-Async WebSocket endpoint (``/ws/prices``) with pre-accept JWT auth,
-symbol validation, cached initial snapshots, and ping/pong heartbeat.
+Async WebSocket endpoint (``/ws/prices``) with Origin check, pre-accept JWT
+or single-use ticket auth, symbol validation, cached initial snapshots, and
+ping/pong heartbeat.
 """
 
 from __future__ import annotations
@@ -32,6 +33,41 @@ router = APIRouter(tags=["stream"])
 _CLOSE_POLICY_VIOLATION = 1008
 _CLOSE_TRY_AGAIN_LATER = 1013
 _CLOSE_GOING_AWAY = 1001
+_WS_TICKET_PREFIX = "wsticket:"
+
+
+def _is_allowed_origin(origin: str | None) -> bool:
+    """Allow missing Origin (non-browser clients) or origins listed in WS_ALLOWED_ORIGINS."""
+    if origin is None or not origin.strip():
+        return True
+    cleaned = origin.strip().rstrip("/")
+    allowed = {o.strip().rstrip("/") for o in settings.WS_ALLOWED_ORIGINS if o.strip()}
+    return cleaned in allowed
+
+
+def _validate_ws_ticket(
+    ticket: str | None,
+    *,
+    store: DataStore,
+    redis_client: Any,
+) -> dict[str, Any] | None:
+    """Atomically consume a single-use Redis WS ticket via GETDEL and load active user."""
+    if not ticket:
+        return None
+    stored_uid = redis_client.getdel(f"{_WS_TICKET_PREFIX}{ticket}")
+    if isinstance(stored_uid, bytes):
+        stored_uid = stored_uid.decode("utf-8")
+    if stored_uid is None:
+        return None
+    try:
+        user_id = int(stored_uid)
+    except (TypeError, ValueError):
+        return None
+
+    user = store.get_user_by_id(user_id)
+    if user is None or not user.get("is_active", False):
+        return None
+    return user
 
 
 def _validate_ws_token(
@@ -129,23 +165,39 @@ async def ws_prices(
 ) -> None:
     """
     Stream live NIFTY 50 price ticks over WebSocket.
-    Requires ``?token=<access JWT>`` validated before ``accept()`` (invalid -> 1008).
+    Requires ``?ticket=<single-use ticket>`` or ``?token=<access JWT>`` validated
+    before ``accept()`` (invalid/expired/reused or disallowed Origin -> 1008).
     """
+    origin = websocket.headers.get("origin")
+    if not _is_allowed_origin(origin):
+        logger.warning("Rejected WebSocket connection from disallowed Origin: %s", origin)
+        await websocket.close(code=_CLOSE_POLICY_VIOLATION)
+        return
+
     app_state = websocket.app.state
     redis_factory: Callable[[], Any] | None = getattr(app_state, "redis_client_factory", None)
     clock: Callable[[], float] | None = getattr(app_state, "rate_limit_clock", None)
     hub: PriceHub = app_state.hub
     redis_client = (redis_factory or redis_cache.get_client)()
 
+    ticket = websocket.query_params.get("ticket")
     token = websocket.query_params.get("token")
     try:
-        user = await run_in_threadpool(
-            _validate_ws_token,
-            token,
-            store=store,
-            redis_client=redis_client,
-            clock=clock,
-        )
+        if ticket is not None:
+            user = await run_in_threadpool(
+                _validate_ws_ticket,
+                ticket,
+                store=store,
+                redis_client=redis_client,
+            )
+        else:
+            user = await run_in_threadpool(
+                _validate_ws_token,
+                token,
+                store=store,
+                redis_client=redis_client,
+                clock=clock,
+            )
     except Exception as exc:
         logger.warning("WebSocket auth check failed closed: %s", exc)
         await websocket.close(code=_CLOSE_POLICY_VIOLATION)

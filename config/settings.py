@@ -619,6 +619,13 @@ WS_MAX_CONNECTIONS = int(os.getenv("WS_MAX_CONNECTIONS", "200"))
 WS_MAX_SYMBOLS_PER_CLIENT = int(os.getenv("WS_MAX_SYMBOLS_PER_CLIENT", "10"))
 WS_PING_INTERVAL_SECONDS = int(os.getenv("WS_PING_INTERVAL_SECONDS", "30"))
 WS_PONG_TIMEOUT_SECONDS = int(os.getenv("WS_PONG_TIMEOUT_SECONDS", "60"))
+WS_TICKET_TTL_SECONDS = int(os.getenv("WS_TICKET_TTL_SECONDS", "30"))
+_raw_ws_origins = os.getenv("WS_ALLOWED_ORIGINS", "").strip()
+WS_ALLOWED_ORIGINS: list[str] = (
+    [origin.strip() for origin in _raw_ws_origins.split(",") if origin.strip()]
+    if _raw_ws_origins
+    else list(API_CORS_ORIGINS)
+)
 
 
 def require_jwt_secret() -> str:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import re
+import secrets
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Response
@@ -118,6 +119,13 @@ class TokenResponse(BaseModel):
     access_token: str
     refresh_token: str
     token_type: str = "bearer"
+    expires_in: int
+
+
+class WsTicketResponse(BaseModel):
+    """Short-lived single-use ticket for WebSocket authentication."""
+
+    ticket: str
     expires_in: int
 
 
@@ -285,3 +293,20 @@ def logout(
 def me(user: dict[str, Any] = Depends(require_user)) -> UserResponse:
     """Return id, email, and live DB tier for the authenticated user."""
     return UserResponse(id=user["id"], email=user["email"], tier=user["tier"])
+
+
+@router.post(
+    "/ws-ticket",
+    response_model=WsTicketResponse,
+    summary="Issue a short-lived single-use WebSocket ticket",
+    responses=ERROR_RESPONSES,
+)
+def create_ws_ticket(
+    user: dict[str, Any] = Depends(require_user),
+    redis_client: Any = Depends(get_redis_client),
+) -> WsTicketResponse:
+    """Store ``wsticket:{ticket}`` = user_id in Redis with a short TTL for ``/ws/prices``."""
+    ticket = secrets.token_urlsafe(32)
+    ttl = settings.WS_TICKET_TTL_SECONDS
+    redis_client.set(f"wsticket:{ticket}", str(user["id"]), ex=ttl)
+    return WsTicketResponse(ticket=ticket, expires_in=ttl)

@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Generator
 import json
+import time
 from typing import Any
 
 import fakeredis
@@ -19,6 +20,7 @@ import pytest
 from starlette.websockets import WebSocketDisconnect
 
 from config import settings
+from config.settings import API_PREFIX
 from src.api.deps import get_store
 from src.api.main import create_app
 from src.auth.tokens import create_access_token
@@ -244,3 +246,105 @@ def test_ws_heartbeat_ping_and_idle_timeout(monkeypatch: pytest.MonkeyPatch) -> 
                     ws.receive_text()
             assert exc_info.value.code == 1001
         assert hub.connection_count == 0
+
+
+def _issue_ticket(client: TestClient, access_token: str) -> str:
+    resp = client.post(
+        f"{API_PREFIX}/auth/ws-ticket",
+        headers={"Authorization": f"Bearer {access_token}"},
+    )
+    assert resp.status_code == 200
+    return resp.json()["ticket"]
+
+
+def test_ws_ticket_single_use_and_unknown_rejected(ws_env) -> None:
+    client, hub, broker, _redis, tok1, _tok2 = ws_env
+    _wait_for_listener(broker)
+
+    ticket = _issue_ticket(client, tok1)
+    with client.websocket_connect(f"/ws/prices?ticket={ticket}") as ws:
+        ws.send_text(json.dumps({"action": "subscribe", "symbols": ["TCS"]}))
+        assert json.loads(ws.receive_text()) == {"type": "subscribed", "symbols": ["TCS"]}
+        broker.publish("TCS", {"symbol": "TCS", "price": 4015.0, "ts": "2026-12-19T06:03:00Z"})
+        assert json.loads(ws.receive_text())["price"] == 4015.0
+
+    # Reusing the same single-use ticket must be rejected before accept (1008).
+    with pytest.raises(WebSocketDisconnect) as exc_reuse:
+        with client.websocket_connect(f"/ws/prices?ticket={ticket}"):
+            pass
+    assert exc_reuse.value.code == 1008
+
+    # Unknown or empty ticket must be rejected before accept (1008).
+    for bad in ("does-not-exist", ""):
+        with pytest.raises(WebSocketDisconnect) as exc_bad:
+            with client.websocket_connect(f"/ws/prices?ticket={bad}"):
+                pass
+        assert exc_bad.value.code == 1008
+    assert hub.connection_count == 0
+
+
+def test_ws_ticket_expired_rejected(ws_env, monkeypatch: pytest.MonkeyPatch) -> None:
+    client, hub, _broker, _redis, tok1, _tok2 = ws_env
+
+    base_now = time.time()
+    monkeypatch.setattr(time, "time", lambda: base_now)
+    ticket = _issue_ticket(client, tok1)
+
+    # Advance past WS_TICKET_TTL_SECONDS so fakeredis expires the key.
+    monkeypatch.setattr(time, "time", lambda: base_now + settings.WS_TICKET_TTL_SECONDS + 1)
+    with pytest.raises(WebSocketDisconnect) as exc_info:
+        with client.websocket_connect(f"/ws/prices?ticket={ticket}"):
+            pass
+    assert exc_info.value.code == 1008
+    assert hub.connection_count == 0
+
+
+def test_ws_ticket_deactivated_user_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "JWT_SECRET", _TEST_SECRET)
+    store = _FakeUserStore()
+    fake_redis = fakeredis.FakeRedis(decode_responses=True)
+    broker = _FakePubSubBroker()
+    hub = PriceHub(async_redis_factory=broker.make_client)
+    app = create_app(redis_client_factory=lambda: fake_redis, hub=hub)
+    app.dependency_overrides[get_store] = lambda: store
+    tok1, _, _ = create_access_token(1, "free")
+
+    with TestClient(app) as client:
+        ticket = _issue_ticket(client, tok1)
+        store._users[1]["is_active"] = False
+        with pytest.raises(WebSocketDisconnect) as exc_info:
+            with client.websocket_connect(f"/ws/prices?ticket={ticket}"):
+                pass
+        assert exc_info.value.code == 1008
+        assert fake_redis.get(f"wsticket:{ticket}") is None
+        assert hub.connection_count == 0
+
+
+def test_ws_origin_check(ws_env, monkeypatch: pytest.MonkeyPatch) -> None:
+    client, hub, _broker, _redis, tok1, _tok2 = ws_env
+    monkeypatch.setattr(settings, "WS_ALLOWED_ORIGINS", ["http://localhost:3000"])
+
+    # Disallowed Origin rejected before accept (1008) without consuming ticket.
+    ticket = _issue_ticket(client, tok1)
+    with pytest.raises(WebSocketDisconnect) as exc_bad:
+        with client.websocket_connect(
+            f"/ws/prices?ticket={ticket}",
+            headers={"Origin": "https://evil.example.com"},
+        ):
+            pass
+    assert exc_bad.value.code == 1008
+    assert hub.connection_count == 0
+
+    # Allowed Origin succeeds using the unconsumed ticket.
+    with client.websocket_connect(
+        f"/ws/prices?ticket={ticket}",
+        headers={"Origin": "http://localhost:3000"},
+    ) as ws:
+        ws.send_text(json.dumps({"action": "subscribe", "symbols": ["INFY"]}))
+        assert json.loads(ws.receive_text()) == {"type": "subscribed", "symbols": ["INFY"]}
+
+    # Missing Origin (non-browser clients like Locust) succeeds.
+    with client.websocket_connect(f"/ws/prices?token={tok1}") as ws:
+        ws.send_text(json.dumps({"action": "subscribe", "symbols": ["INFY"]}))
+        assert json.loads(ws.receive_text()) == {"type": "subscribed", "symbols": ["INFY"]}
+    assert hub.connection_count == 0

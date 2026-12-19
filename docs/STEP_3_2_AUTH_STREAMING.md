@@ -180,3 +180,22 @@ Because `get_optional_user()` and `require_user()` always read `tier` from Postg
 2. **Subscriptions lost on server restart**: `PriceHub` keeps `{symbol: set[WebSocket]}` strictly in process memory. Restarting FastAPI drops all connections and subscriptions; clients must reconnect and re-subscribe.
 3. **`yfinance` is polled, not tick-by-tick**: `YFinanceSource` batches Yahoo Finance 1-minute bars every `STREAM_POLL_SECONDS` (`15s`) with a `fast_info` fallback outside market hours. Quotes can be delayed, incomplete, or rate-limited compared to an exchange WebSocket feed.
 4. **In-process background analysis tasks & single-instance state**: On-demand LLM jobs run in FastAPI `BackgroundTasks` rather than a durable queue, and Redis rate limiting fails open if Redis goes down (auth revocation checks fail closed).
+
+---
+
+## 9. Load Test Results (S7)
+
+Harness: `loadtest/locustfile.py` (`requirements-loadtest.txt`: `locust`, `websocket-client`).
+Each virtual user authenticates once from a bounded pool (`LOADTEST_USER_POOL_SIZE`, default `200`), opens `/ws/prices?token=...`, subscribes to 3 random NIFTY 50 symbols, replies to server `ping` frames with `pong`, records `ws:tick_latency` (`receive_utc - tick.ts` in ms; excludes initial `cached: true` snapshots), and hits `GET /api/v1/stocks` at low weight (`wait_time = between(10, 20)`).
+
+> Note: From localhost (`127.0.0.1`), 100 concurrent users exceed the default `API_RATE_LIMIT_PER_MIN=100` during login and `GET /api/v1/stocks` polling. Override `API_RATE_LIMIT_PER_MIN` (e.g. `10000`) for load testing, or expect `429` responses. During NSE market hours, `tick.ts` is the 1-minute bar timestamp, so `ws:tick_latency` reflects bar age + delivery latency.
+
+| Run | Users / Spawn / Duration | `ws:tick_latency` p50 (ms) | `ws:tick_latency` p95 (ms) | Failures / Rejections | Notes |
+|---|---|---:|---:|---|---|
+| Baseline (`WS_MAX_CONNECTIONS=200`) | `100u / 10/s / 2m` | `75,387,000` (~20.9h bar age)* | `75,422,000` (~20.9h bar age)* | `0 / 2,245` (`0.00%`, exit `0`) | `ws:connect` 100/100 (p50 `22ms`, p95 `31ms`, max `195ms`); `GET /stocks` 550/550 (p50 `340ms`, p95 `460ms`); `login` p50 `410ms`, `register` p50 `430ms` (bcrypt=12); `1,395` ticks delivered; last 20 API log lines: clean `INFO: connection closed` |
+| Cap check (`WS_MAX_CONNECTIONS=50`) | `100u / 10/s / 1m` | _TBD_ | _TBD_ | _TBD_ | Expect ~50 `ws:rejected_http_403` / `ws:rejected_1013` closes, no crash |
+| Server restart mid-test | `100u / 10/s / 2m` | _TBD_ | _TBD_ | _TBD_ | Clients disconnect cleanly and reconnect |
+
+*\*Baseline ran on Saturday `2026-12-19 12:24–12:26 IST`, so `yfinance` emitted Friday's last `1m` bar timestamp (`ts`). Across all `1,395` ticks, `min = 75,316,558 ms` and `max = 75,422,029 ms` (a `105s` span matching the test window, confirming timely delivery after the `OPCODE_PING -> pong` fix).*
+*Diagnostic first attempt (before freeing port `8000` and adding `OPCODE_PING` pong handling) hit `Errno 98` on uvicorn startup, causing `429`s from the old `100/min` server and `83` `ws:closed_1011` keepalive timeouts.*
+

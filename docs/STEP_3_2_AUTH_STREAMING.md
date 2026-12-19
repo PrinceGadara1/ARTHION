@@ -104,7 +104,7 @@ REST routes are mounted under `{API_PREFIX}` (`/api/v1`); the WebSocket route is
 
 `src/streaming/publisher.py` runs outside FastAPI (`python main.py stream-prices`):
 
-- **Polling**: fetches all `NIFTY_50_TICKERS` via `YFinanceSource` every `STREAM_POLL_SECONDS` (`15s`). Skips fetching outside `09:15–15:30 IST` on NSE trading days unless `--always` is passed.
+- **Polling**: fetches all `NIFTY_50_TICKERS` via `YFinanceSource` and benchmark indices (`INDEX_TICKERS`: `NIFTY50` → `^NSEI`, `SENSEX` → `^BSESN`) via `YFinanceIndexSource` every `STREAM_POLL_SECONDS` (`15s`). Skips all fetches outside `09:15–15:30 IST` on NSE trading days unless `--always` is passed. A failing index source never raises or blocks stock publishing (and vice versa).
 - **Validation**: drops non-dict, non-finite, or `<= 0` prices; strips `.NS` suffix and uppercases symbols.
 - **Atomic write per cycle** (one non-transactional Redis pipeline):
   - `PUBLISH prices:{SYMBOL}` (plural) with JSON payload:
@@ -128,7 +128,7 @@ Endpoint: `ws://<host>:8000/ws/prices?ticket=<t>[&symbols=RELIANCE,TCS]` (browse
   - `1008` (Policy Violation): disallowed `Origin`, missing/invalid/expired/reused ticket, invalid/expired/revoked/wrong-type token, or inactive user.
   - `1013` (Try Again Later): `WS_MAX_CONNECTIONS` (`200`) reached.
   - `1001` (Going Away): idle timeout (`WS_PONG_TIMEOUT_SECONDS = 60s` with no inbound message).
-- **Client → Server messages** (JSON objects; invalid JSON/actions/symbols return `{"error": ...}` and keep the socket open):
+- **Client → Server messages** (JSON objects; symbols accept `VALID_SYMBOLS | INDEX_TICKERS` keys (`NIFTY50`, `SENSEX`), while REST `/stocks/{symbol}` remains `VALID_SYMBOLS`-only; invalid JSON/actions/symbols return `{"error": ...}` and keep the socket open):
   ```json
   {"action": "subscribe", "symbols": ["RELIANCE", "TCS"]}
   {"action": "unsubscribe", "symbols": ["TCS"]}

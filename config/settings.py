@@ -593,6 +593,13 @@ API_CORS_ORIGINS: list[str] = [
     if origin.strip()
 ]
 API_STALE_DAYS = int(os.getenv("API_STALE_DAYS", "5"))
+MARKET_OVERVIEW_CACHE_TTL = int(os.getenv("MARKET_OVERVIEW_CACHE_TTL", "30"))
+INDEX_DAILY_CACHE_TTL = int(os.getenv("INDEX_DAILY_CACHE_TTL", "300"))
+SENSEX_INDEX_TICKER = os.getenv("SENSEX_INDEX_TICKER", "^BSESN")
+INDEX_TICKERS: dict[str, str] = {
+    "NIFTY50": NIFTY_INDEX_TICKER,
+    "SENSEX": SENSEX_INDEX_TICKER,
+}
 _raw_api_keys = os.getenv("API_KEYS", "").strip()
 API_KEYS: frozenset[str] = frozenset(
     k.strip() for k in _raw_api_keys.split(",") if k.strip()

@@ -1,47 +1,52 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+
+import { MarketsView } from "@/components/markets/MarketsView";
+import { apiFetch } from "@/lib/api";
+import { getUser } from "@/lib/session";
+import type { components } from "@/types/api";
+
+type MarketOverviewResponse = components["schemas"]["MarketOverviewResponse"];
+
+export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
-  title: "Markets | StockX",
-  description: "Live NIFTY 50 market overview, prices, and daily movers.",
+  title: { absolute: "Markets | StockX" },
+  description:
+    "NIFTY 50 market overview, benchmark indices, market breadth, sector heatmap, and top daily movers.",
+  openGraph: {
+    title: "Markets | StockX",
+    description:
+      "NIFTY 50 market overview, benchmark indices, market breadth, sector heatmap, and top daily movers.",
+    url: "/",
+  },
 };
 
-export default function MarketsPage() {
-  return (
-    <div className="mx-auto max-w-5xl space-y-6">
-      <div className="space-y-1">
-        <h1 className="text-2xl font-semibold tracking-tight">Markets</h1>
-        <p className="text-sm text-muted">
-          NIFTY 50 market overview and live quotes will live here.
-        </p>
-      </div>
+const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000";
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        <div className="rounded-xl border border-border bg-card p-5 shadow-sm">
-          <p className="text-xs font-medium uppercase tracking-wide text-muted">
-            Theme Check (Positive)
-          </p>
-          <p className="mt-2 text-2xl font-semibold text-positive">+1.42%</p>
-        </div>
-        <div className="rounded-xl border border-border bg-card p-5 shadow-sm">
-          <p className="text-xs font-medium uppercase tracking-wide text-muted">
-            Theme Check (Negative)
-          </p>
-          <p className="mt-2 text-2xl font-semibold text-negative">-0.85%</p>
-        </div>
-        <div className="rounded-xl border border-border bg-card p-5 shadow-sm sm:col-span-2 lg:col-span-1">
-          <p className="text-xs font-medium uppercase tracking-wide text-muted">
-            System Diagnostics
-          </p>
-          <p className="mt-2 text-sm text-muted">
-            Backend health smoke check moved to{" "}
-            <Link href="/status" className="font-medium text-accent hover:underline">
-              /status
-            </Link>
-            .
-          </p>
-        </div>
-      </div>
-    </div>
+const websiteJsonLd = {
+  "@context": "https://schema.org",
+  "@type": "WebSite",
+  name: "StockX",
+  url: siteUrl,
+  description:
+    "NIFTY 50 market overview, benchmark indices, market breadth, sector heatmap, and top daily movers.",
+};
+
+export default async function MarketsPage() {
+  const [initialData, user] = await Promise.all([
+    apiFetch<MarketOverviewResponse>("/market/overview", { revalidate: 60 }),
+    getUser(),
+  ]);
+
+  return (
+    <>
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{
+          __html: JSON.stringify(websiteJsonLd).replace(/</g, "\\u003c"),
+        }}
+      />
+      <MarketsView initialData={initialData} loggedIn={user !== null} />
+    </>
   );
 }

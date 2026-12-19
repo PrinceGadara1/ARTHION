@@ -22,22 +22,42 @@ function buildUrl(path: string): string {
   return `${env.API_BASE_URL}${normalizedPath}`;
 }
 
+export interface ApiFetchOptions extends RequestInit {
+  /**
+   * Optional Next.js Data Cache revalidation window in seconds.
+   * Leave unset (default) for `cache: "no-store"`.
+   * NEVER set on requests that read cookies or user-specific data.
+   */
+  revalidate?: number;
+}
+
 export async function apiFetch<T>(
   path: string,
-  init: RequestInit = {}
+  init: ApiFetchOptions = {}
 ): Promise<T> {
-  const headers = new Headers(init.headers);
+  const { revalidate, next, ...restInit } = init;
+  const headers = new Headers(restInit.headers);
   if (!headers.has("Accept")) {
     headers.set("Accept", "application/json");
   }
 
+  const fetchInit: RequestInit =
+    revalidate !== undefined
+      ? {
+          ...restInit,
+          headers,
+          next: { ...next, revalidate },
+        }
+      : {
+          cache: "no-store",
+          ...restInit,
+          headers,
+          ...(next !== undefined ? { next } : {}),
+        };
+
   let response: Response;
   try {
-    response = await fetch(buildUrl(path), {
-      cache: "no-store",
-      ...init,
-      headers,
-    });
+    response = await fetch(buildUrl(path), fetchInit);
   } catch {
     throw new ApiError(503, "API unreachable");
   }

@@ -21,6 +21,7 @@ from src.api.errors import register_exception_handlers
 from src.api.rate_limit import RateLimitMiddleware
 from src.api.routers.analysis import router as analysis_router
 from src.api.routers.auth import router as auth_router
+from src.api.routers.market import router as market_router
 from src.api.routers.nifty import router as nifty_router
 from src.api.routers.screener import router as screener_router
 from src.api.routers.stocks import router as stocks_router
@@ -37,6 +38,7 @@ TAGS_METADATA = [
     {"name": "system", "description": "Service and backing-store health checks."},
     {"name": "auth", "description": "User registration, JWT login, token rotation, and logout."},
     {"name": "stocks", "description": "NIFTY 50 universe overview, OHLCV bars, and stock profiles."},
+    {"name": "market", "description": "Market overview, breadth, top movers, sector performance, and benchmark indices."},
     {"name": "signals", "description": "Pre-computed LightGBM trading signals, risk ratings, and SHAP drivers."},
     {"name": "news", "description": "Ticker-tagged financial news and VADER/FinBERT sentiment."},
     {"name": "nifty", "description": "NIFTY 50 index next-day direction forecast."},
@@ -144,6 +146,7 @@ def create_app(
         return HealthResponse(status=overall, services=services)
 
     router.include_router(auth_router)
+    router.include_router(market_router)
     router.include_router(stocks_router)
     router.include_router(nifty_router)
     router.include_router(screener_router)

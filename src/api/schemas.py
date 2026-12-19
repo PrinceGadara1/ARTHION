@@ -582,6 +582,109 @@ class ScreenerResponse(BaseModel):
     )
 
 
+class MarketBreadth(BaseModel):
+    """Daily advance/decline counts across NIFTY 50 stocks with valid 1-day returns."""
+
+    advancers: int
+    decliners: int
+    unchanged: int
+
+
+class MarketMover(BaseModel):
+    """Single top gainer or loser row in ``GET /api/v1/market/overview``."""
+
+    symbol: str
+    sector: str | None = None
+    close: OptionalFloat = None
+    day_change_pct: float
+
+
+class SectorPerformance(BaseModel):
+    """Aggregated daily performance and breadth for a single sector."""
+
+    sector: str
+    change_pct: float
+    advancers: int
+    decliners: int
+    count: int
+    weighting: Literal["market_cap", "equal"]
+
+
+class MarketIndexQuote(BaseModel):
+    """Benchmark index daily quote computed from the last two daily closes."""
+
+    symbol: str
+    name: str
+    price: float
+    prev_close: float
+    change: float
+    change_pct: float
+    ts: str | None = None
+    source: Literal["daily"] = "daily"
+
+
+class MarketOverviewResponse(BaseModel):
+    """Response payload for ``GET /api/v1/market/overview``."""
+
+    as_of: OptionalDate = None
+    is_stale: bool | None = None
+    breadth: MarketBreadth
+    gainers: list[MarketMover]
+    losers: list[MarketMover]
+    sectors: list[SectorPerformance]
+    indices: list[MarketIndexQuote]
+    disclaimer: str
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "as_of": "2026-12-18",
+                "is_stale": False,
+                "breadth": {"advancers": 28, "decliners": 19, "unchanged": 2},
+                "gainers": [
+                    {
+                        "symbol": "TCS",
+                        "sector": "IT",
+                        "close": 4120.5,
+                        "day_change_pct": 2.45,
+                    }
+                ],
+                "losers": [
+                    {
+                        "symbol": "INFY",
+                        "sector": "IT",
+                        "close": 1820.0,
+                        "day_change_pct": -1.85,
+                    }
+                ],
+                "sectors": [
+                    {
+                        "sector": "IT",
+                        "change_pct": 0.92,
+                        "advancers": 4,
+                        "decliners": 2,
+                        "count": 6,
+                        "weighting": "market_cap",
+                    }
+                ],
+                "indices": [
+                    {
+                        "symbol": "NIFTY50",
+                        "name": "NIFTY 50",
+                        "price": 24500.25,
+                        "prev_close": 24380.1,
+                        "change": 120.15,
+                        "change_pct": 0.49,
+                        "ts": "2026-12-18T00:00:00+05:30",
+                        "source": "daily",
+                    }
+                ],
+                "disclaimer": "This is not investment advice. AI predictions are probabilistic.",
+            }
+        }
+    )
+
+
 class AnalysisGenerateRequest(BaseModel):
     """Request body for ``POST /api/v1/analysis/generate``."""
 

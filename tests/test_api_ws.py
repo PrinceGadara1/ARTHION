@@ -348,3 +348,34 @@ def test_ws_origin_check(ws_env, monkeypatch: pytest.MonkeyPatch) -> None:
         ws.send_text(json.dumps({"action": "subscribe", "symbols": ["INFY"]}))
         assert json.loads(ws.receive_text()) == {"type": "subscribed", "symbols": ["INFY"]}
     assert hub.connection_count == 0
+
+
+def test_ws_index_tick_and_mixed_subscribe_with_stocks(ws_env) -> None:
+    client, hub, broker, fake_redis, tok1, _tok2 = ws_env
+    _wait_for_listener(broker)
+    fake_redis.set("price:NIFTY50", "24500.5", ex=60)
+
+    # Single subscribe message mixing index (NIFTY50) and stock (TCS) succeeds.
+    with client.websocket_connect(f"/ws/prices?token={tok1}") as ws:
+        ws.send_text(json.dumps({"action": "subscribe", "symbols": ["NIFTY50", "TCS"]}))
+        ack = json.loads(ws.receive_text())
+        assert ack == {"type": "subscribed", "symbols": ["NIFTY50", "TCS"]}
+
+        snap = json.loads(ws.receive_text())
+        assert snap == {"symbol": "NIFTY50", "price": 24500.5, "ts": None, "cached": True}
+
+        broker.publish("NIFTY50", {"symbol": "NIFTY50", "price": 24512.0, "ts": "2026-12-19T06:05:00Z"})
+        broker.publish("TCS", {"symbol": "TCS", "price": 4015.0, "ts": "2026-12-19T06:05:01Z"})
+
+        msg1 = json.loads(ws.receive_text())
+        msg2 = json.loads(ws.receive_text())
+        assert {msg1["symbol"], msg2["symbol"]} == {"NIFTY50", "TCS"}
+        by_sym = {msg1["symbol"]: msg1, msg2["symbol"]: msg2}
+        assert by_sym["NIFTY50"]["price"] == 24512.0
+        assert by_sym["TCS"]["price"] == 4015.0
+
+    # REST validation must NOT accept index symbols.
+    for idx_sym in ("NIFTY50", "SENSEX"):
+        resp = client.get(f"{API_PREFIX}/stocks/{idx_sym}")
+        assert resp.status_code == 404
+    assert hub.connection_count == 0

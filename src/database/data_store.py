@@ -7,6 +7,7 @@ MongoDB (news articles), and Redis (price cache).
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from datetime import date, datetime, timezone
 from typing import Any
@@ -1701,6 +1702,35 @@ class DataStore:
         with self._engine.connect() as conn:
             df = pd.read_sql(stmt, conn, params=params)
         return df
+
+    def get_latest_market_caps(self) -> dict[str, float]:
+        """
+        Fetch latest positive, finite market_cap values from fundamentals
+        as a ``{SYMBOL: float}`` mapping in a single SQL query.
+        """
+        stmt = text(
+            """
+            SELECT symbol, market_cap
+            FROM fundamentals
+            WHERE market_cap IS NOT NULL
+            """
+        )
+        result: dict[str, float] = {}
+        with self._engine.connect() as conn:
+            rows = conn.execute(stmt).fetchall()
+        for sym, cap in rows:
+            if sym is None or cap is None:
+                continue
+            clean_sym = self._clean_symbol_filter(str(sym))
+            if not clean_sym:
+                continue
+            try:
+                val = float(cap)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(val) and val > 0.0:
+                result[clean_sym] = val
+        return result
 
     def get_latest_indicators(self, symbol: str | None = None) -> pd.DataFrame:
         """

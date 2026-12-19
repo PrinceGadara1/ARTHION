@@ -34,6 +34,9 @@ _CLOSE_POLICY_VIOLATION = 1008
 _CLOSE_TRY_AGAIN_LATER = 1013
 _CLOSE_GOING_AWAY = 1001
 _WS_TICKET_PREFIX = "wsticket:"
+WS_VALID_SYMBOLS: frozenset[str] = VALID_SYMBOLS | frozenset(
+    k.strip().upper() for k in settings.INDEX_TICKERS
+)
 
 
 def _is_allowed_origin(origin: str | None) -> bool:
@@ -104,7 +107,7 @@ def _split_valid_symbols(raw_symbols: list[Any]) -> tuple[list[str], list[str]]:
             invalid.append(str(item))
             continue
         cleaned = normalize_symbol(item)
-        if cleaned and cleaned in VALID_SYMBOLS:
+        if cleaned and cleaned in WS_VALID_SYMBOLS:
             if cleaned not in valid:
                 valid.append(cleaned)
         else:
@@ -164,7 +167,7 @@ async def ws_prices(
     store: DataStore = Depends(get_store),
 ) -> None:
     """
-    Stream live NIFTY 50 price ticks over WebSocket.
+    Stream live NIFTY 50 stock and benchmark index price ticks over WebSocket.
     Requires ``?ticket=<single-use ticket>`` or ``?token=<access JWT>`` validated
     before ``accept()`` (invalid/expired/reused or disallowed Origin -> 1008).
     """

@@ -124,6 +124,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/ws-ticket": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Issue a short-lived single-use WebSocket ticket
+         * @description Store ``wsticket:{ticket}`` = user_id in Redis with a short TTL for ``/ws/prices``.
+         */
+        post: operations["create_ws_ticket_api_v1_auth_ws_ticket_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/market/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get market overview snapshot
+         * @description Public endpoint powering the Markets page. Aggregates NIFTY 50 breadth, top 5 gainers and losers, sector performance (market-cap-weighted when all counted constituents have market_cap in fundamentals, otherwise equal-weighted), and daily NIFTY50/SENSEX index quotes. Rows with null day_change_pct are excluded from every calculation. Cached in Redis for 30 s (index quotes for 300 s).
+         */
+        get: operations["get_market_overview_api_v1_market_overview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/stocks": {
         parameters: {
             query?: never;
@@ -455,6 +495,127 @@ export interface components {
             refresh_token?: string | null;
         };
         /**
+         * MarketBreadth
+         * @description Daily advance/decline counts across NIFTY 50 stocks with valid 1-day returns.
+         */
+        MarketBreadth: {
+            /** Advancers */
+            advancers: number;
+            /** Decliners */
+            decliners: number;
+            /** Unchanged */
+            unchanged: number;
+        };
+        /**
+         * MarketIndexQuote
+         * @description Benchmark index daily quote computed from the last two daily closes.
+         */
+        MarketIndexQuote: {
+            /** Symbol */
+            symbol: string;
+            /** Name */
+            name: string;
+            /** Price */
+            price: number;
+            /** Prev Close */
+            prev_close: number;
+            /** Change */
+            change: number;
+            /** Change Pct */
+            change_pct: number;
+            /** Ts */
+            ts?: string | null;
+            /**
+             * Source
+             * @default daily
+             * @constant
+             */
+            source: "daily";
+        };
+        /**
+         * MarketMover
+         * @description Single top gainer or loser row in ``GET /api/v1/market/overview``.
+         */
+        MarketMover: {
+            /** Symbol */
+            symbol: string;
+            /** Sector */
+            sector?: string | null;
+            /** Close */
+            close?: number | null;
+            /** Day Change Pct */
+            day_change_pct: number;
+        };
+        /**
+         * MarketOverviewResponse
+         * @description Response payload for ``GET /api/v1/market/overview``.
+         * @example {
+         *       "as_of": "2026-12-18",
+         *       "breadth": {
+         *         "advancers": 28,
+         *         "decliners": 19,
+         *         "unchanged": 2
+         *       },
+         *       "disclaimer": "This is not investment advice. AI predictions are probabilistic.",
+         *       "gainers": [
+         *         {
+         *           "close": 4120.5,
+         *           "day_change_pct": 2.45,
+         *           "sector": "IT",
+         *           "symbol": "TCS"
+         *         }
+         *       ],
+         *       "indices": [
+         *         {
+         *           "change": 120.15,
+         *           "change_pct": 0.49,
+         *           "name": "NIFTY 50",
+         *           "prev_close": 24380.1,
+         *           "price": 24500.25,
+         *           "source": "daily",
+         *           "symbol": "NIFTY50",
+         *           "ts": "2026-12-18T00:00:00+05:30"
+         *         }
+         *       ],
+         *       "is_stale": false,
+         *       "losers": [
+         *         {
+         *           "close": 1820,
+         *           "day_change_pct": -1.85,
+         *           "sector": "IT",
+         *           "symbol": "INFY"
+         *         }
+         *       ],
+         *       "sectors": [
+         *         {
+         *           "advancers": 4,
+         *           "change_pct": 0.92,
+         *           "count": 6,
+         *           "decliners": 2,
+         *           "sector": "IT",
+         *           "weighting": "market_cap"
+         *         }
+         *       ]
+         *     }
+         */
+        MarketOverviewResponse: {
+            /** As Of */
+            as_of?: string | null;
+            /** Is Stale */
+            is_stale?: boolean | null;
+            breadth: components["schemas"]["MarketBreadth"];
+            /** Gainers */
+            gainers: components["schemas"]["MarketMover"][];
+            /** Losers */
+            losers: components["schemas"]["MarketMover"][];
+            /** Sectors */
+            sectors: components["schemas"]["SectorPerformance"][];
+            /** Indices */
+            indices: components["schemas"]["MarketIndexQuote"][];
+            /** Disclaimer */
+            disclaimer: string;
+        };
+        /**
          * NewsArticleItem
          * @description Normalized news article returned by ``GET /api/v1/stocks/{symbol}/news``.
          */
@@ -641,6 +802,27 @@ export interface components {
             stocks: components["schemas"]["StockListItem"][];
             /** Disclaimer */
             disclaimer: string;
+        };
+        /**
+         * SectorPerformance
+         * @description Aggregated daily performance and breadth for a single sector.
+         */
+        SectorPerformance: {
+            /** Sector */
+            sector: string;
+            /** Change Pct */
+            change_pct: number;
+            /** Advancers */
+            advancers: number;
+            /** Decliners */
+            decliners: number;
+            /** Count */
+            count: number;
+            /**
+             * Weighting
+             * @enum {string}
+             */
+            weighting: "market_cap" | "equal";
         };
         /**
          * ServiceHealth
@@ -963,6 +1145,16 @@ export interface components {
             email: string;
             /** Tier */
             tier: string;
+        };
+        /**
+         * WsTicketResponse
+         * @description Short-lived single-use ticket for WebSocket authentication.
+         */
+        WsTicketResponse: {
+            /** Ticket */
+            ticket: string;
+            /** Expires In */
+            expires_in: number;
         };
     };
     responses: never;
@@ -1328,6 +1520,136 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UserResponse"];
+                };
+            };
+            /** @description Missing, invalid, expired, or revoked credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Requested symbol, resource, or task was not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Resource conflict (e.g. email already registered) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request path, query, or body validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Rate limit exceeded (see Retry-After header) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    create_ws_ticket_api_v1_auth_ws_ticket_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WsTicketResponse"];
+                };
+            };
+            /** @description Missing, invalid, expired, or revoked credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Requested symbol, resource, or task was not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Resource conflict (e.g. email already registered) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request path, query, or body validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Rate limit exceeded (see Retry-After header) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    get_market_overview_api_v1_market_overview_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MarketOverviewResponse"];
                 };
             };
             /** @description Missing, invalid, expired, or revoked credentials */

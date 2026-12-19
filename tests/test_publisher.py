@@ -184,3 +184,79 @@ def test_market_hours_skips_fetch_when_closed() -> None:
     )
     assert total == 0
     assert source.calls == []
+
+
+def test_publish_once_publishes_indices_and_drops_nan() -> None:
+    fake_redis = fakeredis.FakeRedis(decode_responses=True)
+    pubsub = fake_redis.pubsub()
+    pubsub.subscribe("prices:RELIANCE", "prices:NIFTY50", "prices:SENSEX")
+
+    ts = "2026-12-18T10:00:00+00:00"
+    stock_source = _FakeSource([{"RELIANCE.NS": {"price": 1258.4, "ts": ts}}])
+    index_source = _FakeSource(
+        [
+            {
+                "NIFTY50": {"price": 24500.25, "ts": ts},
+                "SENSEX": {"price": float("nan"), "ts": ts},
+            }
+        ]
+    )
+
+    count = publish_once(
+        stock_source,
+        fake_redis,
+        ["RELIANCE.NS"],
+        index_source=index_source,
+    )
+    assert count == 2
+    assert index_source.calls == [["NIFTY50", "SENSEX"]]
+
+    assert fake_redis.get("price:RELIANCE") == "1258.4"
+    assert fake_redis.get("price:NIFTY50") == "24500.25"
+    assert 0 < fake_redis.ttl("price:NIFTY50") <= PRICE_TTL_SECONDS
+    assert fake_redis.get("price:SENSEX") is None
+
+    received = {}
+    while (msg := _next_message(pubsub)) is not None:
+        received[msg["channel"]] = json.loads(msg["data"])
+
+    assert received == {
+        "prices:RELIANCE": {"symbol": "RELIANCE", "price": 1258.4, "ts": ts},
+        "prices:NIFTY50": {"symbol": "NIFTY50", "price": 24500.25, "ts": ts},
+    }
+    pubsub.close()
+
+
+def test_failing_index_source_does_not_block_stocks_and_respects_market_hours() -> None:
+    fake_redis = fakeredis.FakeRedis(decode_responses=True)
+    stock_source = _FakeSource(
+        [{"TCS.NS": {"price": 4010.0, "ts": "2026-12-18T10:00:00+00:00"}}]
+    )
+    failing_index = _FakeSource([RuntimeError("index fetch boom")])
+
+    count = publish_once(
+        stock_source,
+        fake_redis,
+        ["TCS.NS"],
+        index_source=failing_index,
+    )
+    assert count == 1
+    assert fake_redis.get("price:TCS") == "4010.0"
+    assert fake_redis.get("price:NIFTY50") is None
+
+    # Outside market hours: neither stock nor index source is called.
+    stock_source2 = _FakeSource([])
+    index_source2 = _FakeSource([])
+    total = run(
+        source=stock_source2,
+        index_source=index_source2,
+        redis_client=fake_redis,
+        symbols=["TCS.NS"],
+        market_hours_only=True,
+        once=True,
+        clock=lambda: datetime(2026, 12, 19, 10, 0, tzinfo=IST),
+        sleep_fn=lambda _s: None,
+    )
+    assert total == 0
+    assert stock_source2.calls == []
+    assert index_source2.calls == []

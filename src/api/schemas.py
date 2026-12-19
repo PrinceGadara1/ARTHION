@@ -54,7 +54,9 @@ class ErrorResponse(BaseModel):
 
 
 ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
+    401: {"model": ErrorResponse, "description": "Missing, invalid, expired, or revoked credentials"},
     404: {"model": ErrorResponse, "description": "Requested symbol, resource, or task was not found"},
+    409: {"model": ErrorResponse, "description": "Resource conflict (e.g. email already registered)"},
     422: {"model": ErrorResponse, "description": "Request path, query, or body validation failed"},
     429: {"model": ErrorResponse, "description": "Rate limit exceeded (see Retry-After header)"},
 }

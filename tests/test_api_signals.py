@@ -12,14 +12,19 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
+import fakeredis
 import pandas as pd
+import pytest
 from fastapi.testclient import TestClient
 
+from config import settings
 from config.settings import API_PREFIX, API_STALE_DAYS, SEBI_DISCLAIMER, SIGNAL_HORIZON_DAYS
 from src.api.deps import get_store
 from src.api.main import create_app
+from src.auth.tokens import create_access_token
 
 IST = ZoneInfo("Asia/Kolkata")
+_TEST_SECRET = "g" * 48
 
 
 class _FakeSignalsStore:
@@ -29,11 +34,19 @@ class _FakeSignalsStore:
         signals_by_symbol: dict[str, pd.DataFrame] | None = None,
         news_by_symbol: dict[str, list[dict]] | None = None,
         nifty_df: pd.DataFrame | None = None,
+        users: dict[int, dict] | None = None,
     ) -> None:
         self._signals = signals_by_symbol or {}
         self._news = news_by_symbol or {}
         self._nifty = nifty_df if nifty_df is not None else pd.DataFrame()
+        self._users = users or {
+            1: {"id": 1, "email": "u@example.com", "tier": "free", "is_active": True}
+        }
         self.closed = False
+
+    def get_user_by_id(self, user_id: int) -> dict | None:
+        row = self._users.get(int(user_id))
+        return dict(row) if row is not None else None
 
     def get_latest_signals(self, symbol: str | None = None) -> pd.DataFrame:
         key = str(symbol).upper() if symbol else ""
@@ -55,7 +68,8 @@ class _FakeSignalsStore:
 
 
 def _make_client(fake_store: _FakeSignalsStore) -> TestClient:
-    app = create_app()
+    fake_redis = fakeredis.FakeRedis(decode_responses=True)
+    app = create_app(redis_client_factory=lambda: fake_redis)
 
     def _override() -> Generator[_FakeSignalsStore, None, None]:
         try:
@@ -67,7 +81,13 @@ def _make_client(fake_store: _FakeSignalsStore) -> TestClient:
     return TestClient(app)
 
 
-def test_stock_signal_happy_path_and_stale_flag() -> None:
+def _auth_header(monkeypatch: pytest.MonkeyPatch, user_id: int = 1, tier: str = "free") -> dict[str, str]:
+    monkeypatch.setattr(settings, "JWT_SECRET", _TEST_SECRET)
+    token, _, _ = create_access_token(user_id, tier)
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_stock_signal_happy_path_and_stale_flag(monkeypatch: pytest.MonkeyPatch) -> None:
     today_ist = datetime.now(IST).date()
     stale_date = today_ist - timedelta(days=API_STALE_DAYS + 2)
 
@@ -120,8 +140,9 @@ def test_stock_signal_happy_path_and_stale_flag() -> None:
         signals_by_symbol={"TCS": tcs_df, "INFY": infy_stale_df}
     )
     client = _make_client(fake_store)
+    hdr = _auth_header(monkeypatch)
 
-    resp = client.get(f"{API_PREFIX}/stocks/TCS/signal")
+    resp = client.get(f"{API_PREFIX}/stocks/TCS/signal", headers=hdr)
     assert resp.status_code == 200
     body = resp.json()
     assert body["symbol"] == "TCS"
@@ -141,17 +162,25 @@ def test_stock_signal_happy_path_and_stale_flag() -> None:
     assert body["disclaimer"] == SEBI_DISCLAIMER
     assert fake_store.closed is True
 
-    stale_resp = client.get(f"{API_PREFIX}/stocks/INFY/signal")
+    stale_resp = client.get(f"{API_PREFIX}/stocks/INFY/signal", headers=hdr)
     assert stale_resp.status_code == 200
     assert stale_resp.json()["is_stale"] is True
 
 
-def test_stock_signal_missing_returns_404_json() -> None:
+def test_stock_signal_missing_returns_404_json(monkeypatch: pytest.MonkeyPatch) -> None:
     client = _make_client(_FakeSignalsStore())
+    hdr = _auth_header(monkeypatch)
 
-    resp = client.get(f"{API_PREFIX}/stocks/LTIM/signal")
+    resp = client.get(f"{API_PREFIX}/stocks/LTIM/signal", headers=hdr)
     assert resp.status_code == 404
     assert resp.json() == {"error": "No signal for LTIM", "code": 404}
+
+
+def test_stock_signal_requires_auth() -> None:
+    client = _make_client(_FakeSignalsStore())
+    resp = client.get(f"{API_PREFIX}/stocks/TCS/signal")
+    assert resp.status_code == 401
+    assert resp.headers.get("www-authenticate") == "Bearer"
 
 
 def test_stock_news_accepts_both_shapes_and_unscored_is_null() -> None:

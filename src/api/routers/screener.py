@@ -6,12 +6,12 @@ NIFTY 50 stock screener route (``GET /screener``).
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BeforeValidator, Field
 
-from src.api.deps import get_store
+from src.api.deps import get_optional_user, get_store
 from src.api.schemas import (
     ERROR_RESPONSES,
     RiskLevel,
@@ -43,7 +43,8 @@ OptionalLimitQuery = Annotated[
     summary="Screen NIFTY 50 stocks",
     description=(
         "Filter and rank NIFTY 50 stocks by signal strength (SELL < HOLD < BUY), "
-        "maximum risk rating (Low < Medium < High), sector, and minimum confidence, "
+        "maximum risk rating (Low < Medium < High), sector, and minimum confidence "
+        "(premium subscription required for min_confidence; other filters are public), "
         "sorted by confidence descending. Note: stocks with risk_rating='Unknown' "
         "(or missing risk) are excluded whenever max_risk is supplied."
     ),
@@ -70,15 +71,21 @@ def screen_stocks(
     ] = None,
     min_confidence: Annotated[
         OptionalConfidenceQuery,
-        Query(description="Minimum signal confidence in [0.0, 1.0]."),
+        Query(description="Minimum signal confidence in [0.0, 1.0]. Requires premium subscription (Bearer token)."),
     ] = None,
     limit: Annotated[
         OptionalLimitQuery,
         Query(description="Maximum number of results to return (1-50)."),
     ] = None,
+    user: dict[str, Any] | None = Depends(get_optional_user),
     store: DataStore = Depends(get_store),
 ) -> ScreenerResponse:
     """Validate query parameters, run ScreenerService, and return ranked matches."""
+    if min_confidence is not None and (user is None or user.get("tier") != "premium"):
+        raise HTTPException(
+            status_code=403,
+            detail="Premium subscription required for min_confidence",
+        )
     return ScreenerService(store).screen(
         min_signal=min_signal,
         max_risk=max_risk,

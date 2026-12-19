@@ -12,12 +12,16 @@ from typing import Annotated
 
 from fastapi import Depends, Query
 from fastapi.testclient import TestClient
+import pytest
 from pydantic import BaseModel
 
+from config import settings
 from config.settings import API_PREFIX
 from src.api.deps import get_store, get_valid_symbol
 from src.api.main import create_app
 from src.api.schemas import SymbolStr
+from src.database import mongo_store, postgres, redis_cache
+from src.database.data_store import DataStore
 
 
 class _BodyIn(BaseModel):
@@ -179,3 +183,78 @@ def test_cors_allows_localhost_origin() -> None:
 
     assert resp.status_code == 200
     assert resp.headers.get("access-control-allow-origin") == "http://localhost:3000"
+
+
+def test_health_returns_degraded_200_when_postgres_check_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _FakeEngine:
+        def dispose(self) -> None:
+            pass
+
+    def _pg_boom() -> dict:
+        raise RuntimeError("could not connect to server: Connection refused")
+
+    monkeypatch.setattr(postgres, "get_engine", lambda: _FakeEngine())
+    monkeypatch.setattr(postgres, "check_connection", _pg_boom)
+    monkeypatch.setattr(
+        mongo_store,
+        "check_connection",
+        lambda: {"status": "connected", "server_version": "7.0.14"},
+    )
+    monkeypatch.setattr(
+        redis_cache,
+        "check_connection",
+        lambda: {"status": "connected", "redis_version": "7.4.1"},
+    )
+
+    monkeypatch.setattr(settings, "JWT_SECRET", "test-secret-" + "x" * 32)
+    store = DataStore(engine=_FakeEngine())  # type: ignore[arg-type]
+    app = create_app()
+    app.dependency_overrides[get_store] = lambda: store
+
+    with TestClient(app) as client:
+        resp = client.get(f"{API_PREFIX}/health")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "degraded"
+    assert body["services"]["postgres"]["status"] == "down"
+    assert "Connection refused" in body["services"]["postgres"]["details"]["error"]
+    assert body["services"]["mongodb"]["status"] == "up"
+    assert body["services"]["redis"]["status"] == "up"
+
+
+def test_get_store_does_not_dispose_shared_engine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _FakeEngine:
+        def __init__(self) -> None:
+            self.dispose_calls = 0
+
+        def dispose(self) -> None:
+            self.dispose_calls += 1
+
+    fake_engine = _FakeEngine()
+    monkeypatch.setattr(postgres, "get_engine", lambda: fake_engine)
+
+    gen = get_store()
+    store = next(gen)
+    assert store._engine is fake_engine
+    with pytest.raises(StopIteration):
+        next(gen)
+    assert fake_engine.dispose_calls == 0
+
+    monkeypatch.setattr(settings, "JWT_SECRET", "test-secret-" + "x" * 32)
+    with TestClient(create_app()):
+        pass
+    assert fake_engine.dispose_calls == 1
+
+
+def test_lifespan_refuses_to_start_without_jwt_secret(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "JWT_SECRET", "")
+    with pytest.raises(ValueError, match="JWT_SECRET must be set and at least 32 characters"):
+        with TestClient(create_app()):
+            pass

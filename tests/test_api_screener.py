@@ -13,16 +13,21 @@ from datetime import datetime
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
+import fakeredis
 import pandas as pd
+import pytest
 from fastapi.testclient import TestClient
 
+from config import settings
 from config.settings import API_PREFIX, NIFTY_50_SECTORS, SEBI_DISCLAIMER, SIGNAL_HORIZON_DAYS
 from src.api.deps import get_store
 from src.api.main import create_app
 from src.api.schemas import RiskLevel, SignalLevel, StockListItem
 from src.api.services.screener_service import filter_stocks
+from src.auth.tokens import create_access_token
 
 IST = ZoneInfo("Asia/Kolkata")
+_TEST_SECRET = "c" * 48
 
 
 def _sample_items() -> list[StockListItem]:
@@ -90,6 +95,14 @@ class _FakeScreenerStore:
         self.calls: list[str] = []
         self._closes = closes_df
         self._signals = signals_df
+        self._users = {
+            1: {"id": 1, "email": "free@example.com", "tier": "free", "is_active": True},
+            2: {"id": 2, "email": "prem@example.com", "tier": "premium", "is_active": True},
+        }
+
+    def get_user_by_id(self, user_id: int) -> dict | None:
+        row = self._users.get(int(user_id))
+        return dict(row) if row is not None else None
 
     def get_latest_closes(self, symbols=None) -> pd.DataFrame:
         self.calls.append("get_latest_closes")
@@ -123,7 +136,8 @@ def _make_client() -> tuple[TestClient, _FakeScreenerStore]:
     )
 
     fake_store = _FakeScreenerStore(closes_df, signals_df)
-    app = create_app()
+    fake_redis = fakeredis.FakeRedis(decode_responses=True)
+    app = create_app(redis_client_factory=lambda: fake_redis)
 
     def _override() -> Generator[_FakeScreenerStore, None, None]:
         yield fake_store
@@ -183,6 +197,40 @@ def test_screener_invalid_enum_and_invalid_sector_return_422() -> None:
         assert valid_sector in err_msg
 
 
+def test_screener_min_confidence_requires_premium(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "JWT_SECRET", _TEST_SECRET)
+    client, _ = _make_client()
+
+    # Anonymous with min_confidence -> 403
+    anon = client.get(f"{API_PREFIX}/screener?min_confidence=0.85")
+    assert anon.status_code == 403
+    assert anon.json() == {
+        "error": "Premium subscription required for min_confidence",
+        "code": 403,
+    }
+
+    # Free user with min_confidence -> 403
+    free_tok, _, _ = create_access_token(1, "free")
+    free_resp = client.get(
+        f"{API_PREFIX}/screener?min_confidence=0.85",
+        headers={"Authorization": f"Bearer {free_tok}"},
+    )
+    assert free_resp.status_code == 403
+    assert free_resp.json() == {
+        "error": "Premium subscription required for min_confidence",
+        "code": 403,
+    }
+
+    # Premium user with min_confidence -> 200 filtered
+    prem_tok, _, _ = create_access_token(2, "premium")
+    prem_resp = client.get(
+        f"{API_PREFIX}/screener?min_confidence=0.90",
+        headers={"Authorization": f"Bearer {prem_tok}"},
+    )
+    assert prem_resp.status_code == 200
+    assert [s["symbol"] for s in prem_resp.json()["stocks"]] == ["WIPRO", "INFY"]
+
+
 def test_screener_openapi_documents_unknown_risk_exclusion() -> None:
     client, _ = _make_client()
     schema = client.get("/openapi.json").json()
@@ -191,3 +239,4 @@ def test_screener_openapi_documents_unknown_risk_exclusion() -> None:
         p.get("description", "") for p in op.get("parameters", [])
     )
     assert "Unknown" in combined_doc
+    assert "premium" in combined_doc.lower()

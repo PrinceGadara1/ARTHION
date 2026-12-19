@@ -141,3 +141,24 @@ python main.py load-fii-dii [--file PATH]
 # Generate daily calibrated signals, risk ratings, and SHAP explanations
 python main.py generate-signals --ds 2026-12-04 [--retrain]
 ```
+
+## Phase 3.2 — Auth, Tier Gating & Live Price Streaming
+
+Phase 3.2 adds bcrypt + HS256 JWT authentication (Redis blacklist and single-use refresh rotation), `free`/`premium` tier gating with IST daily signal quotas, and a Redis pub/sub + WebSocket price stream (`PriceHub` + `python main.py stream-prices`). See [docs/STEP_3_2_AUTH_STREAMING.md](docs/STEP_3_2_AUTH_STREAMING.md) for the auth flow, Redis keys, endpoint gating table, WS contract, and known limits.
+
+```bash
+# 1. Start backing stores (Redis, TimescaleDB, MongoDB)
+docker compose up -d redis postgres mongodb
+
+# 2. Start FastAPI (requires JWT_SECRET >= 32 chars in env or .env)
+uvicorn src.api.main:app --host 0.0.0.0 --port 8000
+
+# 3. Start the live price publisher (--always bypasses 09:15–15:30 IST guard)
+python main.py stream-prices [--once] [--interval 15] [--always]
+
+# Upgrade a user to premium (takes effect immediately; tier is read from PostgreSQL)
+python main.py set-tier --email user@example.com --tier premium
+
+# Smoke-test register, login, /auth/me, and gated routes (401 anon / 200 auth)
+bash scripts/api_smoke.sh
+```

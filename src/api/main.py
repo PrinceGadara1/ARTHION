@@ -7,34 +7,42 @@ Never import torch or chromadb at import time.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import APIRouter, Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from config import settings
 from config.settings import API_CORS_ORIGINS, API_PREFIX
 from src.api.deps import get_store
 from src.api.errors import register_exception_handlers
 from src.api.rate_limit import RateLimitMiddleware
 from src.api.routers.analysis import router as analysis_router
+from src.api.routers.auth import router as auth_router
 from src.api.routers.nifty import router as nifty_router
 from src.api.routers.screener import router as screener_router
 from src.api.routers.stocks import router as stocks_router
+from src.api.routers.stream import router as stream_router
 from src.api.schemas import ERROR_RESPONSES, HealthResponse, ServiceHealth
+from src.database import postgres
 from src.database.data_store import DataStore
+from src.streaming.hub import PriceHub
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
 TAGS_METADATA = [
     {"name": "system", "description": "Service and backing-store health checks."},
+    {"name": "auth", "description": "User registration, JWT login, token rotation, and logout."},
     {"name": "stocks", "description": "NIFTY 50 universe overview, OHLCV bars, and stock profiles."},
     {"name": "signals", "description": "Pre-computed LightGBM trading signals, risk ratings, and SHAP drivers."},
     {"name": "news", "description": "Ticker-tagged financial news and VADER/FinBERT sentiment."},
     {"name": "nifty", "description": "NIFTY 50 index next-day direction forecast."},
     {"name": "screener", "description": "Multi-filter screener over NIFTY 50 stocks."},
     {"name": "analysis", "description": "On-demand asynchronous RAG + LLM stock analysis tasks."},
+    {"name": "stream", "description": "Real-time WebSocket price feed backed by Redis pub/sub."},
 ]
 
 
@@ -55,11 +63,33 @@ def _normalize_service_health(name: str, payload: Any) -> ServiceHealth:
     )
 
 
+@asynccontextmanager
+async def _lifespan(application: FastAPI) -> AsyncIterator[None]:
+    """Validate required secrets, start/stop PriceHub, and dispose PostgreSQL pool."""
+    settings.require_jwt_secret()
+    hub: PriceHub = application.state.hub
+    await hub.start()
+    try:
+        yield
+    finally:
+        try:
+            await hub.stop()
+        except Exception as exc:
+            logger.warning("Failed stopping PriceHub on shutdown: %s", exc)
+        try:
+            postgres.get_engine().dispose()
+            logger.info("Disposed shared PostgreSQL engine pool on shutdown")
+        except Exception as exc:
+            logger.warning("Failed disposing PostgreSQL engine on shutdown: %s", exc)
+
+
 def create_app(
     *,
     redis_client_factory: Callable[[], Any] | None = None,
     rate_limit_clock: Callable[[], float] | None = None,
     store_factory: Callable[[], Any] | None = None,
+    async_redis_factory: Callable[[], Any] | None = None,
+    hub: PriceHub | None = None,
 ) -> FastAPI:
     """Build and configure the StockX FastAPI application."""
     application = FastAPI(
@@ -67,10 +97,12 @@ def create_app(
         version="0.1.0",
         description="Pre-computed NSE NIFTY 50 signals, forecasts, and RAG/LLM analysis API.",
         openapi_tags=TAGS_METADATA,
+        lifespan=_lifespan,
     )
     application.state.redis_client_factory = redis_client_factory
     application.state.rate_limit_clock = rate_limit_clock
     application.state.store_factory = store_factory
+    application.state.hub = hub or PriceHub(async_redis_factory=async_redis_factory)
 
     # Register RateLimitMiddleware before CORSMiddleware so CORS stays outermost.
     application.add_middleware(
@@ -111,11 +143,13 @@ def create_app(
         overall = "ok" if all(svc.status == "up" for svc in services.values()) else "degraded"
         return HealthResponse(status=overall, services=services)
 
+    router.include_router(auth_router)
     router.include_router(stocks_router)
     router.include_router(nifty_router)
     router.include_router(screener_router)
     router.include_router(analysis_router)
     application.include_router(router)
+    application.include_router(stream_router)
     logger.info("Initialized StockX FastAPI app (prefix=%s)", API_PREFIX)
     return application
 

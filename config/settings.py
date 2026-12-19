@@ -281,6 +281,7 @@ def _resolve_mongo_config() -> tuple[str, str, str, int, str]:
 
 MONGO_USER, MONGO_PASSWORD, MONGO_HOST, MONGO_PORT, MONGO_URI = _resolve_mongo_config()
 MONGO_DB  = os.getenv("MONGO_DB", "stockx")
+MONGO_TIMEOUT_MS = int(os.getenv("MONGO_TIMEOUT_MS", "3000"))
 
 # Redis
 REDIS_HOST     = os.getenv("REDIS_HOST", "localhost")
@@ -596,3 +597,34 @@ _raw_api_keys = os.getenv("API_KEYS", "").strip()
 API_KEYS: frozenset[str] = frozenset(
     k.strip() for k in _raw_api_keys.split(",") if k.strip()
 )
+
+# ---------------------------------------------------------------------------
+# Step 3.2 — Auth, JWT & User Tiers
+# ---------------------------------------------------------------------------
+# Required (min 32 chars, no usable default). Leave unset only for non-auth
+# processes/tests; callers issuing or verifying JWTs must call require_jwt_secret().
+JWT_MIN_SECRET_LENGTH = 32
+JWT_SECRET = os.getenv("JWT_SECRET", "")
+if JWT_SECRET and len(JWT_SECRET) < JWT_MIN_SECRET_LENGTH:
+    raise ValueError(
+        f"JWT_SECRET must be at least {JWT_MIN_SECRET_LENGTH} characters long"
+    )
+JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
+ACCESS_TOKEN_MINUTES = int(os.getenv("ACCESS_TOKEN_MINUTES", "15"))
+REFRESH_TOKEN_DAYS = int(os.getenv("REFRESH_TOKEN_DAYS", "7"))
+BCRYPT_ROUNDS = int(os.getenv("BCRYPT_ROUNDS", "12"))
+FREE_DAILY_LIMIT = int(os.getenv("FREE_DAILY_LIMIT", "50"))
+STREAM_POLL_SECONDS = int(os.getenv("STREAM_POLL_SECONDS", "15"))
+WS_MAX_CONNECTIONS = int(os.getenv("WS_MAX_CONNECTIONS", "200"))
+WS_MAX_SYMBOLS_PER_CLIENT = int(os.getenv("WS_MAX_SYMBOLS_PER_CLIENT", "10"))
+WS_PING_INTERVAL_SECONDS = int(os.getenv("WS_PING_INTERVAL_SECONDS", "30"))
+WS_PONG_TIMEOUT_SECONDS = int(os.getenv("WS_PONG_TIMEOUT_SECONDS", "60"))
+
+
+def require_jwt_secret() -> str:
+    """Return JWT_SECRET after verifying it is set and at least 32 characters."""
+    if not JWT_SECRET or len(JWT_SECRET) < JWT_MIN_SECRET_LENGTH:
+        raise ValueError(
+            f"JWT_SECRET must be set and at least {JWT_MIN_SECRET_LENGTH} characters long"
+        )
+    return JWT_SECRET

@@ -85,9 +85,11 @@ def test_openapi_all_routes_under_prefix_with_metadata_and_error_responses() -> 
             assert op.get("tags"), f"Missing tags on {label}"
 
             responses = op.get("responses", {})
-            success_codes = [c for c in responses if c in ("200", "201", "202")]
+            success_codes = [c for c in responses if c in ("200", "201", "202", "204")]
             assert success_codes, f"Missing 2xx success response on {label}"
             for sc in success_codes:
+                if sc == "204":
+                    continue
                 json_content = responses[sc].get("content", {}).get("application/json", {})
                 assert json_content.get("schema"), f"Missing response_model schema for {sc} on {label}"
 

@@ -22,6 +22,8 @@ Also exposes database and pipeline sub-commands:
     python main.py load-macro        — load daily macro series into macro_daily (Step 2.4)
     python main.py predict-nifty     — predict next-day NIFTY 50 direction for --ds (Step 2.4)
     python main.py nifty-narrative   — generate plain-English narrative for --ds (Step 2.4)
+    python main.py set-tier          — set a user's tier to free or premium (Step 3.2)
+    python main.py stream-prices     — publish live prices to Redis pub/sub (Step 3.2)
 """
 
 import sys
@@ -325,6 +327,68 @@ def cmd_nifty_narrative():
         print(SEBI_DISCLAIMER)
 
 
+def cmd_set_tier():
+    """Step 3.2: set a user's subscription tier ('free' or 'premium')."""
+    import argparse
+
+    from src.database.data_store import DataStore
+
+    parser = argparse.ArgumentParser(prog="python main.py set-tier")
+    parser.add_argument("--email", required=True, type=str, help="User email address")
+    parser.add_argument(
+        "--tier",
+        required=True,
+        choices=("free", "premium"),
+        type=str,
+        help="Target tier ('free' or 'premium')",
+    )
+    args = parser.parse_args(sys.argv[2:])
+
+    email = args.email.strip().lower()
+    logger.info("########## set-tier: %s -> %s ##########", email, args.tier)
+    with DataStore() as store:
+        updated = store.set_user_tier(email, args.tier)
+    if updated:
+        print(f"updated {email} -> {args.tier}")
+    else:
+        print("no such user")
+
+
+def cmd_stream_prices():
+    """Step 3.2: poll live prices and publish them to Redis pub/sub channels."""
+    import argparse
+
+    from config.settings import STREAM_POLL_SECONDS
+    from src.streaming.publisher import run as run_publisher
+
+    parser = argparse.ArgumentParser(prog="python main.py stream-prices")
+    parser.add_argument("--once", action="store_true", help="Publish one cycle and exit")
+    parser.add_argument(
+        "--interval",
+        type=float,
+        default=STREAM_POLL_SECONDS,
+        help="Polling interval in seconds",
+    )
+    parser.add_argument(
+        "--always",
+        action="store_true",
+        help="Ignore NSE market-hours guard (for demos)",
+    )
+    args = parser.parse_args(sys.argv[2:])
+
+    logger.info(
+        "########## stream-prices (once=%s interval=%s always=%s) ##########",
+        args.once,
+        args.interval,
+        args.always,
+    )
+    run_publisher(
+        interval_s=args.interval,
+        market_hours_only=not args.always,
+        once=args.once,
+    )
+
+
 _COMMANDS = {
     "load-db":           cmd_load_db,
     "init-db":           cmd_init_db,
@@ -342,6 +406,8 @@ _COMMANDS = {
     "load-macro":        cmd_load_macro,
     "predict-nifty":     cmd_predict_nifty,
     "nifty-narrative":   cmd_nifty_narrative,
+    "set-tier":          cmd_set_tier,
+    "stream-prices":     cmd_stream_prices,
 }
 
 

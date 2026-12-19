@@ -7,11 +7,11 @@ Routes only validate inputs, invoke StockService, and return Pydantic schemas.
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query
 
-from src.api.deps import get_store, get_valid_symbol
+from src.api.deps import get_store, get_valid_symbol, require_user_metered
 from src.api.schemas import (
     ERROR_RESPONSES,
     OHLCVInterval,
@@ -89,6 +89,8 @@ def get_stock_ohlcv(
     response_model=StockSignalResponse,
     summary="Get latest trading signal",
     description=(
+        "Requires authentication (Bearer access token). Free-tier callers are metered "
+        "against the IST daily quota (FREE_DAILY_LIMIT); premium is unlimited. "
         "Return the latest pre-computed trading signal, calibrated class probabilities, "
         "risk rating, SHAP drivers, natural-language explanation, and SEBI disclaimer."
     ),
@@ -98,6 +100,7 @@ def get_stock_ohlcv(
 def get_stock_signal(
     symbol: str = Depends(get_valid_symbol),
     store: DataStore = Depends(get_store),
+    _user: dict[str, Any] = Depends(require_user_metered),
 ) -> StockSignalResponse:
     """Return the latest pre-computed trading signal and SHAP drivers for a symbol."""
     return SignalService(store).get_latest_signal(symbol)

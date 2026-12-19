@@ -7,7 +7,6 @@ using fakeredis and monkeypatched analyze_symbol.
 
 from __future__ import annotations
 
-import hashlib
 import types
 import uuid
 from collections.abc import Generator
@@ -25,7 +24,10 @@ from config.settings import API_PREFIX, SEBI_DISCLAIMER, SIGNAL_HORIZON_DAYS
 from src.api.deps import get_store
 from src.api.main import create_app
 from src.api.services.analysis_service import AnalysisService
+from src.auth.tokens import create_access_token
 from src.database.data_store import DataStore
+
+_TEST_SECRET = "a" * 48
 
 
 class _FakeAnalysisStore:
@@ -34,10 +36,20 @@ class _FakeAnalysisStore:
         *,
         signals_by_symbol: dict[str, pd.DataFrame] | None = None,
         analysis_by_symbol: dict[str, pd.DataFrame] | None = None,
+        users: dict[int, dict] | None = None,
     ) -> None:
         self._signals = signals_by_symbol or {}
         self._analysis = analysis_by_symbol or {}
+        self._users = users or {
+            1: {"id": 1, "email": "prem1@example.com", "tier": "premium", "is_active": True},
+            2: {"id": 2, "email": "prem2@example.com", "tier": "premium", "is_active": True},
+            3: {"id": 3, "email": "free@example.com", "tier": "free", "is_active": True},
+        }
         self.closed = False
+
+    def get_user_by_id(self, user_id: int) -> dict | None:
+        row = self._users.get(int(user_id))
+        return dict(row) if row is not None else None
 
     @staticmethod
     def _norm_sym(symbol: str | None) -> str:
@@ -168,6 +180,21 @@ def _analysis_ok_df(symbol: str, trade_date: date = date(2026, 12, 18)) -> pd.Da
     )
 
 
+def _auth_header(
+    user_id: int = 1,
+    tier: str = "premium",
+    *,
+    clock=None,
+) -> dict[str, str]:
+    token, _, _ = create_access_token(user_id, tier, clock=clock)
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture(autouse=True)
+def _set_jwt_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "JWT_SECRET", _TEST_SECRET)
+
+
 def _build_client(
     fake_redis: fakeredis.FakeRedis,
     fake_store: _FakeAnalysisStore,
@@ -221,8 +248,9 @@ def test_generate_and_status_queued_running_done_lifecycle(
     monkeypatch.setattr("src.llm.analysis_chain.analyze_symbol", _fake_analyze)
 
     client = _build_client(fake_redis, fake_store, now)
+    hdr = _auth_header(1, "premium", clock=lambda: now[0])
 
-    gen_resp = client.post(f"{API_PREFIX}/analysis/generate", json={"symbol": "infy.ns"})
+    gen_resp = client.post(f"{API_PREFIX}/analysis/generate", json={"symbol": "infy.ns"}, headers=hdr)
     assert gen_resp.status_code == 202
     gen_body = gen_resp.json()
     task_id = gen_body["task_id"]
@@ -233,7 +261,7 @@ def test_generate_and_status_queued_running_done_lifecycle(
     assert status_history == ["queued", "running", "done"]
     assert seen_calls == [("INFY", "2026-12-18")]
 
-    status_resp = client.get(f"{API_PREFIX}/analysis/status/{task_id}")
+    status_resp = client.get(f"{API_PREFIX}/analysis/status/{task_id}", headers=hdr)
     assert status_resp.status_code == 200
     status_body = status_resp.json()
     assert status_body["task_id"] == task_id
@@ -259,6 +287,7 @@ def test_generate_failure_budget_exhausted_and_exception(
         }
     )
     client = _build_client(fake_redis, fake_store, now)
+    hdr = _auth_header(1, "premium", clock=lambda: now[0])
 
     # 1) Daily budget exhausted -> task ends failed with clear message
     monkeypatch.setattr(
@@ -267,9 +296,9 @@ def test_generate_failure_budget_exhausted_and_exception(
             status="skipped", errors=["daily_call_cap_reached"]
         ),
     )
-    r1 = client.post(f"{API_PREFIX}/analysis/generate", json={"symbol": "TCS"})
+    r1 = client.post(f"{API_PREFIX}/analysis/generate", json={"symbol": "TCS"}, headers=hdr)
     assert r1.status_code == 202
-    s1 = client.get(f"{API_PREFIX}/analysis/status/{r1.json()['task_id']}").json()
+    s1 = client.get(f"{API_PREFIX}/analysis/status/{r1.json()['task_id']}", headers=hdr).json()
     assert s1["status"] == "failed"
     assert s1["result"] is None
     assert "budget" in s1["error"].lower()
@@ -279,9 +308,9 @@ def test_generate_failure_budget_exhausted_and_exception(
         raise RuntimeError("API timeout")
 
     monkeypatch.setattr("src.llm.analysis_chain.analyze_symbol", _boom)
-    r2 = client.post(f"{API_PREFIX}/analysis/generate", json={"symbol": "WIPRO"})
+    r2 = client.post(f"{API_PREFIX}/analysis/generate", json={"symbol": "WIPRO"}, headers=hdr)
     assert r2.status_code == 202
-    s2 = client.get(f"{API_PREFIX}/analysis/status/{r2.json()['task_id']}").json()
+    s2 = client.get(f"{API_PREFIX}/analysis/status/{r2.json()['task_id']}", headers=hdr).json()
     assert s2["status"] == "failed"
     assert s2["result"] is None
     assert "RuntimeError: API timeout" in s2["error"]
@@ -328,17 +357,35 @@ def test_status_unknown_id_and_generate_no_signal_return_404() -> None:
     fake_redis = fakeredis.FakeRedis(decode_responses=True)
     now = [1_700_000_010.0]
     client = _build_client(fake_redis, _FakeAnalysisStore(), now)
+    hdr = _auth_header(1, "premium", clock=lambda: now[0])
 
-    unknown = client.get(f"{API_PREFIX}/analysis/status/00000000-0000-4000-8000-000000000000")
+    unknown = client.get(f"{API_PREFIX}/analysis/status/00000000-0000-4000-8000-000000000000", headers=hdr)
     assert unknown.status_code == 404
     assert unknown.json()["code"] == 404
 
-    no_sig = client.post(f"{API_PREFIX}/analysis/generate", json={"symbol": "LTIM"})
+    no_sig = client.post(f"{API_PREFIX}/analysis/generate", json={"symbol": "LTIM"}, headers=hdr)
     assert no_sig.status_code == 404
     assert no_sig.json() == {"error": "No signal for LTIM", "code": 404}
 
 
-def test_generate_hourly_cap_of_5_per_client(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_analysis_routes_require_premium() -> None:
+    fake_redis = fakeredis.FakeRedis(decode_responses=True)
+    now = [1_700_000_010.0]
+    client = _build_client(fake_redis, _FakeAnalysisStore(), now)
+
+    assert client.post(f"{API_PREFIX}/analysis/generate", json={"symbol": "INFY"}).status_code == 401
+    assert client.get(f"{API_PREFIX}/analysis/status/abc").status_code == 401
+
+    free_hdr = _auth_header(3, "free", clock=lambda: now[0])
+    gen = client.post(f"{API_PREFIX}/analysis/generate", json={"symbol": "INFY"}, headers=free_hdr)
+    assert gen.status_code == 403
+    assert gen.json() == {"error": "Premium subscription required", "code": 403}
+    st = client.get(f"{API_PREFIX}/analysis/status/abc", headers=free_hdr)
+    assert st.status_code == 403
+    assert st.json() == {"error": "Premium subscription required", "code": 403}
+
+
+def test_generate_hourly_cap_of_5_per_user_not_ip(monkeypatch: pytest.MonkeyPatch) -> None:
     fake_redis = fakeredis.FakeRedis(decode_responses=True)
     now = [1_700_000_010.0]
     symbols = ["INFY", "TCS", "RELIANCE", "HDFCBANK", "ICICIBANK", "SBIN"]
@@ -350,90 +397,48 @@ def test_generate_hourly_cap_of_5_per_client(monkeypatch: pytest.MonkeyPatch) ->
         lambda *_args, **_kwargs: types.SimpleNamespace(status="ok", errors=[]),
     )
 
+    # Both users share the SAME IP; limits are isolated per user id.
     alice_client = _build_client(fake_redis, fake_store, now, client_host="10.0.1.1")
-    bob_client = _build_client(fake_redis, fake_store, now, client_host="10.0.1.2")
+    alice_other_ip = _build_client(fake_redis, fake_store, now, client_host="10.0.9.9")
+    alice_hdr = _auth_header(1, "premium", clock=lambda: now[0])
+    bob_hdr = _auth_header(2, "premium", clock=lambda: now[0])
 
     for sym in symbols[:5]:
         resp = alice_client.post(
             f"{API_PREFIX}/analysis/generate",
             json={"symbol": sym},
+            headers=alice_hdr,
         )
         assert resp.status_code == 202
 
-    # 6th call within the same hour hits the 5/hr cap -> 429
-    blocked = alice_client.post(
+    # 6th call from a DIFFERENT IP and rotating X-API-Key still hits Alice's 5/hr cap
+    blocked = alice_other_ip.post(
         f"{API_PREFIX}/analysis/generate",
         json={"symbol": symbols[5]},
+        headers={**alice_hdr, "X-API-Key": "rotated-key"},
     )
     assert blocked.status_code == 429
     assert blocked.json()["code"] == 429
     assert int(blocked.headers["Retry-After"]) >= 1
+    assert any("user:1:" in k for k in fake_redis.keys("rl_analysis:*"))
 
-    # Different client IP is unaffected
-    other = bob_client.post(
+    # Different user from Alice's exact IP is unaffected
+    other = alice_client.post(
         f"{API_PREFIX}/analysis/generate",
         json={"symbol": symbols[5]},
+        headers=bob_hdr,
     )
     assert other.status_code == 202
 
     # Next hour window resets Alice's cap (no sleep)
     now[0] += 3600.0
+    alice_hdr_next = _auth_header(1, "premium", clock=lambda: now[0])
     after_hour = alice_client.post(
         f"{API_PREFIX}/analysis/generate",
         json={"symbol": symbols[5]},
+        headers=alice_hdr_next,
     )
     assert after_hour.status_code == 202
-
-
-def test_generate_hourly_cap_cannot_be_bypassed_by_rotating_x_api_key(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    fake_redis = fakeredis.FakeRedis(decode_responses=True)
-    now = [1_700_000_010.0]
-    symbols = ["INFY", "TCS", "RELIANCE", "HDFCBANK", "ICICIBANK", "SBIN"]
-    fake_store = _FakeAnalysisStore(
-        signals_by_symbol={sym: _signal_df(sym) for sym in symbols}
-    )
-    monkeypatch.setattr(
-        "src.llm.analysis_chain.analyze_symbol",
-        lambda *_args, **_kwargs: types.SimpleNamespace(status="ok", errors=[]),
-    )
-
-    client = _build_client(fake_redis, fake_store, now, client_host="10.0.2.1")
-
-    for idx, sym in enumerate(symbols[:5]):
-        resp = client.post(
-            f"{API_PREFIX}/analysis/generate",
-            json={"symbol": sym},
-            headers={
-                "X-API-Key": f"rotated-fake-{idx}",
-                "X-Forwarded-For": f"198.51.100.{idx + 1}",
-            },
-        )
-        assert resp.status_code == 202
-
-    # 6th request with a brand-new arbitrary X-API-Key still hits the 5/hr cap
-    blocked = client.post(
-        f"{API_PREFIX}/analysis/generate",
-        json={"symbol": symbols[5]},
-        headers={"X-API-Key": "rotated-fake-bypass", "X-Forwarded-For": "203.0.113.50"},
-    )
-    assert blocked.status_code == 429
-    assert blocked.json()["code"] == 429
-
-    # Configured allowlisted API key isolates the authorized caller and hashes the Redis key
-    valid_key = "valid-paid-key"
-    monkeypatch.setattr(settings, "API_KEYS", frozenset({valid_key}))
-    allowed_resp = client.post(
-        f"{API_PREFIX}/analysis/generate",
-        json={"symbol": symbols[5]},
-        headers={"X-API-Key": valid_key},
-    )
-    assert allowed_resp.status_code == 202
-    expected_hash = hashlib.sha256(valid_key.encode("utf-8")).hexdigest()
-    rl_analysis_keys = fake_redis.keys("rl_analysis:*")
-    assert any(expected_hash in k for k in rl_analysis_keys)
-    assert all(valid_key not in k and "rotated-fake" not in k for k in rl_analysis_keys)
 
 
 def test_cached_ok_result_heals_prior_failed_db_row_and_preserves_dict_citations(
@@ -487,10 +492,11 @@ def test_cached_ok_result_heals_prior_failed_db_row_and_preserves_dict_citations
     )
 
     client = _build_client(fake_redis, fake_store, now)
-    gen = client.post(f"{API_PREFIX}/analysis/generate", json={"symbol": "INFY"})
+    hdr = _auth_header(1, "premium", clock=lambda: now[0])
+    gen = client.post(f"{API_PREFIX}/analysis/generate", json={"symbol": "INFY"}, headers=hdr)
     assert gen.status_code == 202
 
-    status_resp = client.get(f"{API_PREFIX}/analysis/status/{gen.json()['task_id']}")
+    status_resp = client.get(f"{API_PREFIX}/analysis/status/{gen.json()['task_id']}", headers=hdr)
     assert status_resp.status_code == 200
     body = status_resp.json()
     assert body["status"] == "done"
@@ -527,11 +533,12 @@ def test_status_returns_tasks_own_ds_even_when_newer_ds_exists(
     monkeypatch.setattr("src.llm.analysis_chain.analyze_symbol", _fake_analyze)
 
     client = _build_client(fake_redis, fake_store, now)
-    gen_resp = client.post(f"{API_PREFIX}/analysis/generate", json={"symbol": "INFY"})
+    hdr = _auth_header(1, "premium", clock=lambda: now[0])
+    gen_resp = client.post(f"{API_PREFIX}/analysis/generate", json={"symbol": "INFY"}, headers=hdr)
     assert gen_resp.status_code == 202
     task_id = gen_resp.json()["task_id"]
 
-    status_resp = client.get(f"{API_PREFIX}/analysis/status/{task_id}")
+    status_resp = client.get(f"{API_PREFIX}/analysis/status/{task_id}", headers=hdr)
     assert status_resp.status_code == 200
     body = status_resp.json()
     assert body["status"] == "done"
@@ -578,12 +585,13 @@ def test_status_returns_matching_prompt_version_and_legacy_fallback(
     )
 
     client = _build_client(fake_redis, fake_store, now)
-    gen_v1 = client.post(f"{API_PREFIX}/analysis/generate", json={"symbol": "INFY"})
+    hdr = _auth_header(1, "premium", clock=lambda: now[0])
+    gen_v1 = client.post(f"{API_PREFIX}/analysis/generate", json={"symbol": "INFY"}, headers=hdr)
     assert gen_v1.status_code == 202
     task_v1 = gen_v1.json()["task_id"]
     assert fake_redis.hget(f"analysis_task:{task_v1}", "prompt_version") == "v1"
 
-    body_v1 = client.get(f"{API_PREFIX}/analysis/status/{task_v1}").json()
+    body_v1 = client.get(f"{API_PREFIX}/analysis/status/{task_v1}", headers=hdr).json()
     assert body_v1["status"] == "done"
     assert body_v1["result"]["prompt_version"] == "v1"
     assert body_v1["result"]["stance"] == "HOLD"
@@ -597,10 +605,10 @@ def test_status_returns_matching_prompt_version_and_legacy_fallback(
             status="ok", prompt_version="v2", errors=[]
         ),
     )
-    gen_v2 = client.post(f"{API_PREFIX}/analysis/generate", json={"symbol": "INFY"})
+    gen_v2 = client.post(f"{API_PREFIX}/analysis/generate", json={"symbol": "INFY"}, headers=hdr)
     assert gen_v2.status_code == 202
     task_v2 = gen_v2.json()["task_id"]
-    body_v2 = client.get(f"{API_PREFIX}/analysis/status/{task_v2}").json()
+    body_v2 = client.get(f"{API_PREFIX}/analysis/status/{task_v2}", headers=hdr).json()
     assert body_v2["result"]["prompt_version"] == "v2"
     assert body_v2["result"]["stance"] == "BUY"
 
@@ -616,7 +624,7 @@ def test_status_returns_matching_prompt_version_and_legacy_fallback(
             "error": "",
         },
     )
-    legacy_body = client.get(f"{API_PREFIX}/analysis/status/{legacy_id}").json()
+    legacy_body = client.get(f"{API_PREFIX}/analysis/status/{legacy_id}", headers=hdr).json()
     assert legacy_body["status"] == "done"
     assert legacy_body["result"]["trade_date"] == "2026-12-18"
     assert legacy_body["result"]["stance"] == "BUY"
@@ -654,6 +662,7 @@ def test_status_missing_or_malformed_exact_row_does_not_fall_back_to_other_date(
         }
     )
     client = _build_client(fake_redis, fake_store, now)
+    hdr = _auth_header(1, "premium", clock=lambda: now[0])
 
     cases = [
         # Missing exact ds row in store (only 2026-12-18 exists, not 2026-12-14)
@@ -676,7 +685,7 @@ def test_status_missing_or_malformed_exact_row_does_not_fall_back_to_other_date(
             f"analysis_task:{tid}",
             mapping={"task_id": tid, "status": "done", "error": "", **extra},
         )
-        resp = client.get(f"{API_PREFIX}/analysis/status/{tid}")
+        resp = client.get(f"{API_PREFIX}/analysis/status/{tid}", headers=hdr)
         assert resp.status_code == 200
         body = resp.json()
         assert body["status"] == "done"

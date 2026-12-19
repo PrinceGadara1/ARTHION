@@ -8,9 +8,11 @@ fail-open with warning log when Redis raises.
 
 from __future__ import annotations
 
-import hashlib
 import logging
 from collections.abc import Generator
+from datetime import datetime, timedelta
+from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import fakeredis
 import pandas as pd
@@ -19,17 +21,29 @@ import redis
 from fastapi.testclient import TestClient
 
 from config import settings
-from config.settings import API_PREFIX, API_RATE_LIMIT_PER_MIN
+from config.settings import API_PREFIX, API_RATE_LIMIT_PER_MIN, SIGNAL_HORIZON_DAYS
 from src.api.deps import get_store
 from src.api.main import create_app
+from src.auth.tokens import create_access_token
+
+IST = ZoneInfo("Asia/Kolkata")
+_TEST_SECRET = "q" * 48
 
 
 class _DummyStore:
+    def __init__(self, users: dict[int, dict] | None = None, signals: dict[str, pd.DataFrame] | None = None) -> None:
+        self._users = users or {}
+        self._signals = signals or {}
+
     def get_latest_closes(self, symbols=None) -> pd.DataFrame:
         return pd.DataFrame()
 
     def get_latest_signals(self, symbol: str | None = None) -> pd.DataFrame:
-        return pd.DataFrame()
+        return self._signals.get(str(symbol or "").upper(), pd.DataFrame())
+
+    def get_user_by_id(self, user_id: int) -> dict | None:
+        row = self._users.get(int(user_id))
+        return dict(row) if row is not None else None
 
     def check_connection(self) -> dict:
         return {
@@ -42,16 +56,57 @@ class _DummyStore:
         pass
 
 
+def _make_user_header(
+    store: _DummyStore,
+    user_id: int,
+    tier: str,
+    *,
+    clock=None,
+) -> dict[str, str]:
+    store._users[user_id] = {
+        "id": user_id,
+        "email": f"user{user_id}@example.com",
+        "tier": tier,
+        "is_active": True,
+    }
+    token, _, _ = create_access_token(user_id, tier, clock=clock)
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _tcs_signal_df() -> pd.DataFrame:
+    return pd.DataFrame(
+        [
+            {
+                "symbol": "TCS",
+                "trade_date": datetime.now(IST).date(),
+                "horizon_days": SIGNAL_HORIZON_DAYS,
+                "signal": "BUY",
+                "confidence": Decimal("0.74"),
+                "p_buy": Decimal("0.74"),
+                "p_hold": Decimal("0.18"),
+                "p_sell": Decimal("0.08"),
+                "risk_score": Decimal("35.0"),
+                "risk_rating": "Medium",
+                "drivers": [],
+                "explanation": "Steady.",
+                "model_version": "v1",
+            }
+        ]
+    )
+
+
 def _build_client(
     *,
     redis_client_factory,
     clock,
     client_host: str = "10.0.0.1",
+    store: _DummyStore | None = None,
 ) -> TestClient:
     app = create_app(redis_client_factory=redis_client_factory, rate_limit_clock=clock)
+    active_store = store or _DummyStore()
 
     def _override() -> Generator[_DummyStore, None, None]:
-        yield _DummyStore()
+        yield active_store
 
     app.dependency_overrides[get_store] = _override
     return TestClient(app, client=(client_host, 50000))
@@ -174,15 +229,13 @@ def test_rate_limit_ignores_rotating_arbitrary_x_api_key_and_forwarded_headers()
     assert fake_redis.keys("rl:*") == [f"rl:10.0.0.4:{expected_window}"]
 
 
-def test_rate_limit_allowlisted_keys_isolate_clients_and_hash_keys(
+def test_rate_limit_ignores_all_x_api_keys_even_allowlisted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fake_redis = fakeredis.FakeRedis(decode_responses=True)
     now = [1_700_000_010.0]
     expected_window = int(now[0] // 60)
-    key_alpha = "secret-alpha-key"
-    key_beta = "secret-beta-key"
-    monkeypatch.setattr(settings, "API_KEYS", frozenset({key_alpha, key_beta}))
+    monkeypatch.setattr(settings, "API_KEYS", frozenset({"secret-alpha-key", "secret-beta-key"}))
 
     client = _build_client(
         redis_client_factory=lambda: fake_redis,
@@ -190,37 +243,95 @@ def test_rate_limit_allowlisted_keys_isolate_clients_and_hash_keys(
         client_host="10.0.0.5",
     )
 
-    # Exhaust allowlisted key_alpha
-    for _ in range(API_RATE_LIMIT_PER_MIN):
-        assert client.get(f"{API_PREFIX}/stocks", headers={"X-API-Key": key_alpha}).status_code == 200
-    assert client.get(f"{API_PREFIX}/stocks", headers={"X-API-Key": key_alpha}).status_code == 429
+    for idx in range(API_RATE_LIMIT_PER_MIN):
+        key = "secret-alpha-key" if idx % 2 == 0 else f"rotated-{idx}"
+        assert client.get(f"{API_PREFIX}/stocks", headers={"X-API-Key": key}).status_code == 200
 
-    # Different allowlisted key_beta from the same peer IP has its own bucket
-    resp_beta = client.get(f"{API_PREFIX}/stocks", headers={"X-API-Key": key_beta})
-    assert resp_beta.status_code == 200
-    assert resp_beta.headers["X-RateLimit-Remaining"] == str(API_RATE_LIMIT_PER_MIN - 1)
+    blocked = client.get(f"{API_PREFIX}/stocks", headers={"X-API-Key": "secret-beta-key"})
+    assert blocked.status_code == 429
+    assert fake_redis.keys("rl:*") == [f"rl:10.0.0.5:{expected_window}"]
 
-    # Unrecognized key falls back to peer IP bucket and shares it with keyless requests
-    resp_invalid = client.get(f"{API_PREFIX}/stocks", headers={"X-API-Key": "not-allowlisted"})
-    assert resp_invalid.status_code == 200
-    assert resp_invalid.headers["X-RateLimit-Remaining"] == str(API_RATE_LIMIT_PER_MIN - 1)
 
-    resp_no_key = client.get(f"{API_PREFIX}/stocks")
-    assert resp_no_key.status_code == 200
-    assert resp_no_key.headers["X-RateLimit-Remaining"] == str(API_RATE_LIMIT_PER_MIN - 2)
+def test_signal_anonymous_returns_401(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "JWT_SECRET", _TEST_SECRET)
+    fake_redis = fakeredis.FakeRedis(decode_responses=True)
+    now = [1_700_000_010.0]
+    client = _build_client(redis_client_factory=lambda: fake_redis, clock=lambda: now[0])
 
-    alpha_hash = hashlib.sha256(key_alpha.encode("utf-8")).hexdigest()
-    beta_hash = hashlib.sha256(key_beta.encode("utf-8")).hexdigest()
-    stored_keys = set(fake_redis.keys("rl:*"))
-    assert stored_keys == {
-        f"rl:key:{alpha_hash}:{expected_window}",
-        f"rl:key:{beta_hash}:{expected_window}",
-        f"rl:10.0.0.5:{expected_window}",
-    }
-    for k in stored_keys:
-        assert key_alpha not in k
-        assert key_beta not in k
-        assert "not-allowlisted" not in k
+    resp = client.get(f"{API_PREFIX}/stocks/TCS/signal")
+    assert resp.status_code == 401
+    assert resp.headers.get("www-authenticate") == "Bearer"
+
+
+def test_daily_quota_free_blocks_51st_and_premium_unlimited(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "JWT_SECRET", _TEST_SECRET)
+    monkeypatch.setattr(settings, "FREE_DAILY_LIMIT", 50)
+    fake_redis = fakeredis.FakeRedis(decode_responses=True)
+    now = [datetime(2026, 12, 19, 12, 0, tzinfo=IST).timestamp()]
+    store = _DummyStore(signals={"TCS": _tcs_signal_df()})
+    client = _build_client(
+        redis_client_factory=lambda: fake_redis,
+        clock=lambda: now[0],
+        store=store,
+    )
+
+    free_hdr = _make_user_header(store, 1, "free", clock=lambda: now[0])
+    for idx in range(1, 51):
+        resp = client.get(f"{API_PREFIX}/stocks/TCS/signal", headers=free_hdr)
+        assert resp.status_code == 200
+        assert resp.headers["X-RateLimit-Daily-Limit"] == "50"
+        assert resp.headers["X-RateLimit-Daily-Remaining"] == str(50 - idx)
+
+    over = client.get(f"{API_PREFIX}/stocks/TCS/signal", headers=free_hdr)
+    assert over.status_code == 429
+    assert over.json() == {"error": "Daily limit reached", "code": 429}
+    assert over.headers["X-RateLimit-Daily-Limit"] == "50"
+    assert over.headers["X-RateLimit-Daily-Remaining"] == "0"
+    next_midnight = datetime(2026, 12, 20, 0, 0, tzinfo=IST)
+    expected_reset = int(next_midnight.timestamp())
+    assert over.headers["X-RateLimit-Daily-Reset"] == str(expected_reset)
+    assert int(over.headers["Retry-After"]) == expected_reset - int(now[0])
+    assert 0 < fake_redis.ttl("quota:1:20261219") <= 48 * 3600
+
+    # Premium user is never blocked and does not increment a quota key
+    prem_hdr = _make_user_header(store, 2, "premium", clock=lambda: now[0])
+    now[0] += 60.0  # move to fresh per-minute IP window
+    for _ in range(60):
+        resp = client.get(f"{API_PREFIX}/stocks/TCS/signal", headers=prem_hdr)
+        assert resp.status_code == 200
+        assert "X-RateLimit-Daily-Limit" not in resp.headers
+    assert fake_redis.keys("quota:2:*") == []
+
+    # After IST midnight rollover, free user is allowed again
+    now[0] = (next_midnight + timedelta(minutes=1)).timestamp()
+    free_hdr_next_day = _make_user_header(store, 1, "free", clock=lambda: now[0])
+    reset_resp = client.get(f"{API_PREFIX}/stocks/TCS/signal", headers=free_hdr_next_day)
+    assert reset_resp.status_code == 200
+    assert reset_resp.headers["X-RateLimit-Daily-Remaining"] == "49"
+
+
+def test_daily_quota_respects_free_daily_limit_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "JWT_SECRET", _TEST_SECRET)
+    monkeypatch.setattr(settings, "FREE_DAILY_LIMIT", 2)
+    fake_redis = fakeredis.FakeRedis(decode_responses=True)
+    now = [datetime(2026, 12, 19, 12, 0, tzinfo=IST).timestamp()]
+    store = _DummyStore(signals={"TCS": _tcs_signal_df()})
+    client = _build_client(
+        redis_client_factory=lambda: fake_redis,
+        clock=lambda: now[0],
+        store=store,
+    )
+    free_hdr = _make_user_header(store, 10, "free", clock=lambda: now[0])
+
+    assert client.get(f"{API_PREFIX}/stocks/TCS/signal", headers=free_hdr).status_code == 200
+    assert client.get(f"{API_PREFIX}/stocks/TCS/signal", headers=free_hdr).status_code == 200
+    third = client.get(f"{API_PREFIX}/stocks/TCS/signal", headers=free_hdr)
+    assert third.status_code == 429
+    assert int(third.headers["Retry-After"]) >= 1
 
 
 def test_rate_limit_fails_open_when_redis_raises(caplog: pytest.LogCaptureFixture) -> None:

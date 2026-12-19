@@ -2,7 +2,7 @@
 src/api/services/analysis_service.py
 
 On-demand LLM stock analysis task queuing, Redis-backed status/dedupe,
-hourly per-client cap (5/hr), and lazy sync worker execution.
+hourly per-user cap (5/hr), and lazy sync worker execution.
 Never import ``src.llm.analysis_chain``, ``torch``, or ``chromadb`` at module import time.
 """
 
@@ -158,11 +158,6 @@ def run_analysis_worker(
         )
     finally:
         redis_client.expire(task_key, TASK_TTL_SECONDS)
-        if worker_store is not None and hasattr(worker_store, "close"):
-            try:
-                worker_store.close()
-            except Exception as exc:
-                logger.warning("Failed closing analysis worker DataStore: %s", exc)
         try:
             if _decode_redis_value(redis_client.get(lock_key)) == task_id:
                 redis_client.delete(lock_key)
@@ -214,7 +209,7 @@ class AnalysisService:
         background_tasks: BackgroundTasks,
     ) -> AnalysisGenerateResponse:
         """
-        Validate signal existence (for `ds`), enforce 5/hr per-client cap,
+        Validate signal existence (for `ds`), enforce 5/hr per-user cap,
         deduplicate active symbol tasks via Redis SET NX, and queue worker.
         """
         clean_sym = symbol.strip().upper().removesuffix(".NS")

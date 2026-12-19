@@ -14,6 +14,7 @@ from typing import Any
 import pandas as pd
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     Column,
     Date,
     DateTime,
@@ -187,6 +188,17 @@ class DataStore:
             Column("narrative", JSONB),
             Column("model_version", String),
             Column("created_at", DateTime(timezone=True)),
+        )
+
+        self._users_table = Table(
+            "users",
+            self._metadata,
+            Column("id", BigInteger, primary_key=True, autoincrement=True),
+            Column("email", String, nullable=False, unique=True),
+            Column("password_hash", String, nullable=False),
+            Column("tier", String, nullable=False),
+            Column("is_active", Boolean, nullable=False),
+            Column("created_at", DateTime(timezone=True), nullable=False),
         )
 
     def close(self) -> None:
@@ -1726,12 +1738,115 @@ class DataStore:
             df = pd.read_sql(stmt, conn, params=params)
         return df
 
+    # -------------------------------------------------------------------------
+    # Users (Step 3.2, PostgreSQL)
+    # -------------------------------------------------------------------------
+    @staticmethod
+    def _normalize_email(email: str) -> str:
+        return str(email).strip().lower()
+
+    def create_user(self, email: str, password_hash: str) -> dict[str, Any] | None:
+        """
+        Insert a new user row with email normalized to lowercase.
+        Returns the created user dict, or None if the email already exists.
+        """
+        clean_email = self._normalize_email(email)
+        if not clean_email:
+            raise ValueError("email must not be empty")
+        if not password_hash:
+            raise ValueError("password_hash must not be empty")
+
+        stmt = (
+            pg_insert(self._users_table)
+            .values(email=clean_email, password_hash=password_hash)
+            .on_conflict_do_nothing(index_elements=["email"])
+            .returning(*self._users_table.c)
+        )
+        with self._engine.begin() as conn:
+            row = conn.execute(stmt).mappings().first()
+
+        if row is None:
+            logger.debug("create_user: duplicate email skipped (%s)", clean_email)
+            return None
+        user = dict(row)
+        logger.info("create_user: created user id=%s email=%s", user["id"], clean_email)
+        return user
+
+    def get_user_by_email(self, email: str) -> dict[str, Any] | None:
+        """Fetch a single user row by email (lowercased), or None if not found."""
+        clean_email = self._normalize_email(email)
+        if not clean_email:
+            return None
+
+        stmt = text(
+            """
+            SELECT id, email, password_hash, tier, is_active, created_at
+            FROM users
+            WHERE email = :email
+            """
+        )
+        with self._engine.connect() as conn:
+            row = conn.execute(stmt, {"email": clean_email}).mappings().first()
+        return dict(row) if row is not None else None
+
+    def get_user_by_id(self, user_id: int) -> dict[str, Any] | None:
+        """Fetch a single user row by primary key id, or None if not found."""
+        stmt = text(
+            """
+            SELECT id, email, password_hash, tier, is_active, created_at
+            FROM users
+            WHERE id = :user_id
+            """
+        )
+        with self._engine.connect() as conn:
+            row = conn.execute(stmt, {"user_id": int(user_id)}).mappings().first()
+        return dict(row) if row is not None else None
+
+    def set_user_tier(self, email: str, tier: str) -> bool:
+        """
+        Update a user's tier ('free' or 'premium').
+        Returns True if a user row was updated, False if no such user exists.
+        """
+        clean_email = self._normalize_email(email)
+        clean_tier = str(tier).strip().lower()
+        if clean_tier not in ("free", "premium"):
+            raise ValueError(f"Invalid tier {tier!r}; expected 'free' or 'premium'")
+        if not clean_email:
+            return False
+
+        stmt = text(
+            """
+            UPDATE users
+            SET tier = :tier
+            WHERE email = :email
+            """
+        )
+        with self._engine.begin() as conn:
+            res = conn.execute(stmt, {"tier": clean_tier, "email": clean_email})
+        updated = res.rowcount > 0
+        logger.info(
+            "set_user_tier: email=%s tier=%s updated=%s",
+            clean_email,
+            clean_tier,
+            updated,
+        )
+        return updated
+
     def check_connection(self) -> dict[str, Any]:
         """
         Verify connectivity status across all three backing stores.
+        Never raises; individual store failures return ``{"status": "down", "error": ...}``.
         """
-        return {
-            "postgres": postgres.check_connection(),
-            "mongodb": mongo_store.check_connection(),
-            "redis": redis_cache.check_connection(),
+        checks: dict[str, Callable[[], dict[str, Any]]] = {
+            "postgres": postgres.check_connection,
+            "mongodb": mongo_store.check_connection,
+            "redis": redis_cache.check_connection,
         }
+        results: dict[str, Any] = {}
+        for name, probe in checks.items():
+            try:
+                results[name] = probe()
+            except Exception as exc:
+                logger.warning("Health check failed for %s: %s", name, exc)
+                results[name] = {"status": "down", "error": str(exc)[:200]}
+        return results

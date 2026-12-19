@@ -2,3 +2,8 @@
 fastapi
 uvicorn[standard]
 httpx  # required by starlette/fastapi TestClient
+
+# Step 3.2 — Auth, JWT & WebSockets
+PyJWT
+bcrypt
+websockets

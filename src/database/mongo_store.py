@@ -13,7 +13,7 @@ from pymongo import ASCENDING, DESCENDING, MongoClient, UpdateOne
 from pymongo.collection import Collection
 from pymongo.database import Database
 
-from config.settings import MONGO_DB, MONGO_URI
+from config.settings import MONGO_DB, MONGO_TIMEOUT_MS, MONGO_URI
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -26,7 +26,11 @@ def get_client() -> MongoClient:
     """Return the lazily created singleton MongoClient."""
     global _client
     if _client is None:
-        _client = MongoClient(MONGO_URI)
+        _client = MongoClient(
+            MONGO_URI,
+            serverSelectionTimeoutMS=MONGO_TIMEOUT_MS,
+            connectTimeoutMS=MONGO_TIMEOUT_MS,
+        )
         logger.info("Initialized MongoClient singleton connected to %s", MONGO_URI.split("@")[-1])
     return _client
 

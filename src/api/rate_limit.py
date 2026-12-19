@@ -8,12 +8,11 @@ with a warning log if Redis is unreachable.
 
 from __future__ import annotations
 
-import hashlib
-import hmac
-import os
 import time
 from collections.abc import Callable
+from datetime import datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
@@ -28,42 +27,17 @@ from src.utils.logger import get_logger
 logger = get_logger(__name__)
 
 WINDOW_SECONDS = 60
+DAILY_QUOTA_TTL_SECONDS = 48 * 3600
+IST = ZoneInfo("Asia/Kolkata")
 
-# Step 3.2 will add authenticated tiers (e.g. pro/admin) alongside "free".
 TIER_LIMITS: dict[str, int] = {
     "free": API_RATE_LIMIT_PER_MIN,
+    "premium": API_RATE_LIMIT_PER_MIN,
 }
 
 
-def _get_allowed_api_keys() -> tuple[str, ...]:
-    configured = getattr(settings, "API_KEYS", None)
-    if configured:
-        if isinstance(configured, str):
-            return tuple(k.strip() for k in configured.split(",") if k.strip())
-        return tuple(str(k).strip() for k in configured if str(k).strip())
-    env_val = os.getenv("API_KEYS", "").strip()
-    if env_val:
-        return tuple(k.strip() for k in env_val.split(",") if k.strip())
-    return ()
-
-
 def get_client_identifier(request: Request) -> str:
-    """
-    Identify caller by validated, SHA-256 hashed ``X-API-Key`` when present in
-    configured ``API_KEYS``; otherwise fall back to the connection peer IP.
-    """
-    api_key = request.headers.get("X-API-Key")
-    if api_key and api_key.strip():
-        candidate = api_key.strip()
-        candidate_bytes = candidate.encode("utf-8")
-        matched: str | None = None
-        for allowed in _get_allowed_api_keys():
-            if hmac.compare_digest(candidate_bytes, allowed.encode("utf-8")):
-                matched = allowed
-        if matched is not None:
-            digest = hashlib.sha256(matched.encode("utf-8")).hexdigest()
-            return f"key:{digest}"
-
+    """Identify anonymous callers by connection peer IP only (no forgeable headers)."""
     if request.client and request.client.host:
         return request.client.host
     return "unknown"
@@ -72,6 +46,37 @@ def get_client_identifier(request: Request) -> str:
 def get_rate_limit_for_tier(tier: str = "free") -> int:
     """Return configured requests-per-minute limit for ``tier``."""
     return TIER_LIMITS.get(tier, TIER_LIMITS["free"])
+
+
+def check_daily_quota(
+    redis_client: Any,
+    user_id: int | str,
+    tier: str,
+    now: float,
+) -> tuple[bool, int | None, int, int]:
+    """
+    Enforce the IST daily quota for ``free`` users via Redis ``INCR`` + ``EXPIRE 48h``
+    on ``quota:{user_id}:{YYYYMMDD}``. Premium users bypass the counter entirely.
+    Returns ``(allowed, remaining, reset_at, retry_after)``.
+    """
+    dt_ist = datetime.fromtimestamp(float(now), tz=IST)
+    next_midnight_ist = datetime(
+        dt_ist.year, dt_ist.month, dt_ist.day, tzinfo=IST
+    ) + timedelta(days=1)
+    reset_at = int(next_midnight_ist.timestamp())
+    retry_after = max(1, int(reset_at - int(now)))
+
+    if tier == "premium":
+        return True, None, reset_at, 0
+
+    limit = settings.FREE_DAILY_LIMIT
+    day_str = dt_ist.strftime("%Y%m%d")
+    key = f"quota:{user_id}:{day_str}"
+    count = int(redis_client.incr(key))
+    if count == 1:
+        redis_client.expire(key, DAILY_QUOTA_TTL_SECONDS)
+    remaining = max(0, limit - count)
+    return count <= limit, remaining, reset_at, retry_after
 
 
 def check_rate_limit(

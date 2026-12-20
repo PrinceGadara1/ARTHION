@@ -10,6 +10,7 @@ Fields fetched from yfinance Ticker(...).info:
     marketCap       → market_cap
     returnOnEquity  → roe
     debtToEquity    → debt_equity
+    revenueGrowth   → revenue_growth
 
 Missing keys are stored as NULL — yfinance often omits metrics for Indian
 tickers. Failures per-ticker are logged and skipped; they do NOT abort the
@@ -18,6 +19,7 @@ full run so the remaining 49 tickers are still attempted.
 
 from __future__ import annotations
 
+import math
 import time
 from datetime import datetime, timezone
 from typing import Any
@@ -41,6 +43,7 @@ _FIELD_MAP: dict[str, str] = {
     "marketCap":      "market_cap",
     "returnOnEquity": "roe",
     "debtToEquity":   "debt_equity",
+    "revenueGrowth":  "revenue_growth",
 }
 
 # Polite delay between successive yfinance HTTP calls (seconds).
@@ -65,7 +68,7 @@ def _fetch_one(ticker_yf: str) -> dict[str, Any] | None:
     Only keys present in _FIELD_MAP are extracted; absent keys become None.
     """
     try:
-        info: dict[str, Any] = yf.Ticker(ticker_yf).info
+        info: dict[str, Any] = yf.Ticker(ticker_yf).info or {}
     except Exception as exc:
         logger.error("fetch_fundamentals: yfinance error for %s — %s", ticker_yf, exc)
         return None
@@ -78,10 +81,11 @@ def _fetch_one(ticker_yf: str) -> dict[str, Any] | None:
 
     for yf_key, col_name in _FIELD_MAP.items():
         raw = info.get(yf_key)           # None when key is absent
-        # Convert to plain Python float/int; leave None as-is (→ SQL NULL)
+        # Convert to plain Python float; leave None/non-finite as None (→ SQL NULL)
         if raw is not None:
             try:
-                raw = float(raw)
+                num = float(raw)
+                raw = num if math.isfinite(num) else None
             except (TypeError, ValueError):
                 logger.warning(
                     "fetch_fundamentals: could not convert %s=%r for %s — storing NULL",
@@ -91,13 +95,14 @@ def _fetch_one(ticker_yf: str) -> dict[str, Any] | None:
         row[col_name] = raw
 
     logger.info(
-        "fetch_fundamentals: %s  pe=%.2f  pb=%.2f  mcap=%.0f  roe=%.4f  de=%.2f",
+        "fetch_fundamentals: %s  pe=%.2f  pb=%.2f  mcap=%.0f  roe=%.4f  de=%.2f  rev_g=%.4f",
         symbol,
-        row.get("pe_ratio") or float("nan"),
-        row.get("pb_ratio") or float("nan"),
-        row.get("market_cap") or float("nan"),
-        row.get("roe") or float("nan"),
-        row.get("debt_equity") or float("nan"),
+        row.get("pe_ratio") if row.get("pe_ratio") is not None else float("nan"),
+        row.get("pb_ratio") if row.get("pb_ratio") is not None else float("nan"),
+        row.get("market_cap") if row.get("market_cap") is not None else float("nan"),
+        row.get("roe") if row.get("roe") is not None else float("nan"),
+        row.get("debt_equity") if row.get("debt_equity") is not None else float("nan"),
+        row.get("revenue_growth") if row.get("revenue_growth") is not None else float("nan"),
     )
     return row
 

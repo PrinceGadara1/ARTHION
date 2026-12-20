@@ -24,7 +24,7 @@ export function ThemeToggle() {
     <div
       role="group"
       aria-label="Color theme"
-      className="inline-flex items-center rounded-lg border border-border bg-background p-0.5"
+      className="inline-flex items-center rounded-full border border-border/80 bg-card/60 p-0.5 backdrop-blur-md"
     >
       {THEME_OPTIONS.map(({ value, label, icon: Icon }) => {
         const isActive = mounted && theme === value;
@@ -35,9 +35,9 @@ export function ThemeToggle() {
             onClick={() => setTheme(value)}
             aria-label={label}
             aria-pressed={isActive}
-            className={`rounded-md p-1.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+            className={`rounded-full p-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-background ${
               isActive
-                ? "bg-card text-foreground shadow-sm"
+                ? "bg-accent/15 text-accent shadow-sm"
                 : "text-muted hover:text-foreground"
             }`}
           >

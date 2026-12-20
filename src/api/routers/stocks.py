@@ -11,10 +11,11 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query
 
-from src.api.deps import get_store, get_valid_symbol, require_user_metered
+from src.api.deps import get_redis_client, get_store, get_valid_symbol, require_user_metered
 from src.api.schemas import (
     ERROR_RESPONSES,
     OHLCVInterval,
+    SimilarStocksResponse,
     StockListResponse,
     StockNewsResponse,
     StockOHLCVResponse,
@@ -23,7 +24,7 @@ from src.api.schemas import (
 )
 from src.api.services.news_service import MAX_NEWS_DAYS, MAX_NEWS_LIMIT, NewsService
 from src.api.services.signal_service import SignalService
-from src.api.services.stock_service import MAX_PROFILE_DAYS, StockService
+from src.api.services.stock_service import MAX_PROFILE_DAYS, MAX_SIMILAR_LIMIT, StockService
 from src.database.data_store import DataStore
 
 router = APIRouter(prefix="/stocks", tags=["stocks"])
@@ -82,6 +83,28 @@ def get_stock_ohlcv(
 ) -> StockOHLCVResponse:
     """Return OHLCV price history bars for a validated NIFTY 50 symbol."""
     return StockService(store).get_ohlcv(symbol, days=days, interval=interval)
+
+
+@router.get(
+    "/{symbol}/similar",
+    response_model=SimilarStocksResponse,
+    summary="Get similar stocks by return correlation",
+    description=(
+        "Rank the other NIFTY 50 stocks by 1-year daily-return Pearson correlation "
+        "(minimum 120 overlapping trading days) with a +0.15 ranking bonus for the "
+        "same sector. Results are cached in Redis for 6 hours."
+    ),
+    tags=["stocks"],
+    responses=ERROR_RESPONSES,
+)
+def get_similar_stocks(
+    symbol: str = Depends(get_valid_symbol),
+    limit: Annotated[int, Query(ge=1, le=MAX_SIMILAR_LIMIT)] = 5,
+    store: DataStore = Depends(get_store),
+    redis_client: Any = Depends(get_redis_client),
+) -> SimilarStocksResponse:
+    """Return peer stocks ranked by 1-year daily-return correlation plus sector bonus."""
+    return StockService(store).get_similar(symbol, limit=limit, redis_client=redis_client)
 
 
 @router.get(

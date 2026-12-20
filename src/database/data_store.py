@@ -68,6 +68,7 @@ class DataStore:
             Column("market_cap", Numeric),
             Column("roe", Numeric),
             Column("debt_equity", Numeric),
+            Column("revenue_growth", Numeric),
             Column("updated_at", DateTime(timezone=True)),
         )
 
@@ -593,6 +594,11 @@ class DataStore:
                 "market_cap": r.get("market_cap") if not pd.isna(r.get("market_cap")) else None,
                 "roe": r.get("roe") if not pd.isna(r.get("roe")) else None,
                 "debt_equity": r.get("debt_equity") if not pd.isna(r.get("debt_equity")) else None,
+                "revenue_growth": (
+                    r.get("revenue_growth")
+                    if not pd.isna(r.get("revenue_growth"))
+                    else None
+                ),
                 "updated_at": r.get("updated_at") or datetime.now(timezone.utc),
             }
             cleaned_records.append(row_dict)
@@ -603,7 +609,15 @@ class DataStore:
         stmt = pg_insert(self._fundamentals_table).values(cleaned_records)
         update_dict = {
             col: getattr(stmt.excluded, col)
-            for col in ["pe_ratio", "pb_ratio", "market_cap", "roe", "debt_equity", "updated_at"]
+            for col in [
+                "pe_ratio",
+                "pb_ratio",
+                "market_cap",
+                "roe",
+                "debt_equity",
+                "revenue_growth",
+                "updated_at",
+            ]
         }
         stmt = stmt.on_conflict_do_update(
             index_elements=["symbol"],
@@ -1692,7 +1706,7 @@ class DataStore:
 
         stmt = text(
             f"""
-            SELECT symbol, pe_ratio, pb_ratio, market_cap, roe, debt_equity, updated_at
+            SELECT symbol, pe_ratio, pb_ratio, market_cap, roe, debt_equity, revenue_growth, updated_at
             FROM fundamentals
             {where_sql}
             ORDER BY symbol

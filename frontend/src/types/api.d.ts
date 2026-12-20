@@ -224,6 +224,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/stocks/{symbol}/similar": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get similar stocks by return correlation
+         * @description Rank the other NIFTY 50 stocks by 1-year daily-return Pearson correlation (minimum 120 overlapping trading days) with a +0.15 ranking bonus for the same sector. Results are cached in Redis for 6 hours.
+         */
+        get: operations["get_similar_stocks_api_v1_stocks__symbol__similar_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/stocks/{symbol}/signal": {
         parameters: {
             query?: never;
@@ -422,7 +442,7 @@ export interface components {
         };
         /**
          * FundamentalsSummary
-         * @description Latest fundamental valuation metrics for a stock.
+         * @description Latest fundamental valuation metrics and 52-week price range for a stock.
          */
         FundamentalsSummary: {
             /** Pe Ratio */
@@ -435,6 +455,14 @@ export interface components {
             roe?: number | null;
             /** Debt Equity */
             debt_equity?: number | null;
+            /** Revenue Growth */
+            revenue_growth?: number | null;
+            /** Week52 High */
+            week52_high?: number | null;
+            /** Week52 Low */
+            week52_low?: number | null;
+            /** Week52 Position */
+            week52_position?: number | null;
             /** Updated At */
             updated_at?: string | null;
         };
@@ -846,6 +874,50 @@ export interface components {
          */
         SignalLevel: "SELL" | "HOLD" | "BUY";
         /**
+         * SimilarStockItem
+         * @description Single peer stock ranked by 1-year daily-return correlation plus sector bonus.
+         */
+        SimilarStockItem: {
+            /** Symbol */
+            symbol: string;
+            /** Sector */
+            sector?: string | null;
+            /** Correlation */
+            correlation: number;
+            /** Close */
+            close?: number | null;
+            /** Day Change Pct */
+            day_change_pct?: number | null;
+            /** Signal */
+            signal?: string | null;
+        };
+        /**
+         * SimilarStocksResponse
+         * @description Response payload for ``GET /api/v1/stocks/{symbol}/similar``.
+         * @example {
+         *       "count": 1,
+         *       "similar": [
+         *         {
+         *           "close": 1820,
+         *           "correlation": 0.78,
+         *           "day_change_pct": -1.25,
+         *           "sector": "IT",
+         *           "signal": "HOLD",
+         *           "symbol": "INFY"
+         *         }
+         *       ],
+         *       "symbol": "TCS"
+         *     }
+         */
+        SimilarStocksResponse: {
+            /** Symbol */
+            symbol: string;
+            /** Count */
+            count: number;
+            /** Similar */
+            similar: components["schemas"]["SimilarStockItem"][];
+        };
+        /**
          * StockAnalysisSummary
          * @description Latest validated LLM analysis (returned only when ``status == 'ok'``).
          */
@@ -1004,7 +1076,11 @@ export interface components {
          *       "disclaimer": "This is not investment advice. AI predictions are probabilistic.",
          *       "fundamentals": {
          *         "pb_ratio": 2.1,
-         *         "pe_ratio": 25.4
+         *         "pe_ratio": 25.4,
+         *         "revenue_growth": 0.12,
+         *         "week52_high": 1608,
+         *         "week52_low": 1156,
+         *         "week52_position": 0.62
          *       },
          *       "ohlcv": [],
          *       "sector": "Energy",
@@ -1855,6 +1931,75 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StockOHLCVResponse"];
+                };
+            };
+            /** @description Missing, invalid, expired, or revoked credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Requested symbol, resource, or task was not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Resource conflict (e.g. email already registered) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request path, query, or body validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Rate limit exceeded (see Retry-After header) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    get_similar_stocks_api_v1_stocks__symbol__similar_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                symbol: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimilarStocksResponse"];
                 };
             };
             /** @description Missing, invalid, expired, or revoked credentials */

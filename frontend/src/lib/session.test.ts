@@ -30,6 +30,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
@@ -85,8 +86,47 @@ describe("refreshTokens", () => {
       expect.objectContaining({
         method: "POST",
         cache: "no-store",
+        signal: expect.any(AbortSignal),
         body: JSON.stringify({ refresh_token: "valid-refresh" }),
       })
     );
+  });
+
+  it("returns null on timeout (5 s)", async () => {
+    vi.useFakeTimers();
+    const timeoutController = new AbortController();
+    const timeoutSpy = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockReturnValue(timeoutController.signal);
+    const fetchMock = vi.fn((_input: unknown, init?: RequestInit) => {
+      const signal = init?.signal;
+      return new Promise<Response>((_resolve, reject) => {
+        if (!signal) {
+          return;
+        }
+        if (signal.aborted) {
+          reject(signal.reason);
+          return;
+        }
+        signal.addEventListener("abort", () => reject(signal.reason), {
+          once: true,
+        });
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      const promise = refreshTokens("valid-refresh");
+      expect(timeoutSpy).toHaveBeenCalledWith(5_000);
+      setTimeout(
+        () => timeoutController.abort(new DOMException("Timed out", "TimeoutError")),
+        5_000
+      );
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      await expect(promise).resolves.toBeNull();
+    } finally {
+      timeoutSpy.mockRestore();
+    }
   });
 });

@@ -17,13 +17,13 @@ export async function UserMenu() {
       <div className="flex items-center gap-2">
         <Link
           href="/login"
-          className="rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium text-foreground transition hover:bg-background"
+          className="rounded-full border border-border/80 bg-card/60 px-3 py-1.5 text-xs font-medium text-foreground backdrop-blur-md transition-colors hover:border-accent/40 hover:bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background"
         >
           Login
         </Link>
         <Link
           href="/register"
-          className="rounded-lg bg-accent px-2.5 py-1.5 text-xs font-medium text-white transition hover:opacity-90"
+          className="rounded-full bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground shadow-sm transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background"
         >
           Register
         </Link>
@@ -33,7 +33,7 @@ export async function UserMenu() {
 
   return (
     <div className="flex items-center gap-2.5">
-      <span className="hidden max-w-[180px] truncate text-xs text-muted sm:inline">
+      <span className="hidden max-w-[180px] truncate font-mono text-xs text-muted sm:inline">
         {user.email}
       </span>
       <LogoutButton />

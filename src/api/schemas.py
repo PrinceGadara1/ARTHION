@@ -234,13 +234,17 @@ class StockOHLCVResponse(BaseModel):
 
 
 class FundamentalsSummary(BaseModel):
-    """Latest fundamental valuation metrics for a stock."""
+    """Latest fundamental valuation metrics and 52-week price range for a stock."""
 
     pe_ratio: OptionalFloat = None
     pb_ratio: OptionalFloat = None
     market_cap: OptionalFloat = None
     roe: OptionalFloat = None
     debt_equity: OptionalFloat = None
+    revenue_growth: OptionalFloat = None
+    week52_high: OptionalFloat = None
+    week52_low: OptionalFloat = None
+    week52_position: OptionalFloat = None
     updated_at: OptionalDatetime = None
 
 
@@ -316,10 +320,55 @@ class StockProfileResponse(BaseModel):
                 "symbol": "RELIANCE",
                 "sector": "Energy",
                 "ohlcv": [],
-                "fundamentals": {"pe_ratio": 25.4, "pb_ratio": 2.1},
+                "fundamentals": {
+                    "pe_ratio": 25.4,
+                    "pb_ratio": 2.1,
+                    "revenue_growth": 0.12,
+                    "week52_high": 1608.0,
+                    "week52_low": 1156.0,
+                    "week52_position": 0.62,
+                },
                 "technicals": {"rsi_14": 58.2, "sma_20": 1240.0},
                 "analysis": None,
                 "disclaimer": "This is not investment advice. AI predictions are probabilistic.",
+            }
+        }
+    )
+
+
+class SimilarStockItem(BaseModel):
+    """Single peer stock ranked by 1-year daily-return correlation plus sector bonus."""
+
+    symbol: str
+    sector: str | None = None
+    correlation: float
+    close: OptionalFloat = None
+    day_change_pct: OptionalFloat = None
+    signal: str | None = None
+
+
+class SimilarStocksResponse(BaseModel):
+    """Response payload for ``GET /api/v1/stocks/{symbol}/similar``."""
+
+    symbol: str
+    count: int
+    similar: list[SimilarStockItem]
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "symbol": "TCS",
+                "count": 1,
+                "similar": [
+                    {
+                        "symbol": "INFY",
+                        "sector": "IT",
+                        "correlation": 0.78,
+                        "close": 1820.0,
+                        "day_change_pct": -1.25,
+                        "signal": "HOLD",
+                    }
+                ],
             }
         }
     )

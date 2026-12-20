@@ -27,9 +27,9 @@ export function LogoutButton() {
       onClick={handleLogout}
       disabled={pending}
       aria-label="Log out"
-      className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium text-foreground transition hover:bg-background disabled:cursor-not-allowed disabled:opacity-60"
+      className="inline-flex items-center gap-1.5 rounded-full border border-border/80 bg-card/60 px-3 py-1.5 text-xs font-medium text-foreground backdrop-blur-md transition-colors hover:border-accent/40 hover:bg-card disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background"
     >
-      <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+      <LogOut className="h-3.5 w-3.5 text-muted" aria-hidden="true" />
       <span>{pending ? "Logging out..." : "Logout"}</span>
     </button>
   );

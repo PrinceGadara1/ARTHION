@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { apiFetch } from "@/lib/api";
 import { clearAuthCookies, getAuthCookies } from "@/lib/cookies";
 import { OriginError, assertSameOrigin } from "@/lib/origin";
+import { refreshTokens } from "@/lib/session";
 
 export async function POST(request: Request): Promise<NextResponse> {
   try {
@@ -20,15 +21,26 @@ export async function POST(request: Request): Promise<NextResponse> {
   const { accessToken, refreshToken } = await getAuthCookies();
 
   try {
-    if (accessToken) {
+    let tokenToRevoke = accessToken;
+    let refreshToRevoke = refreshToken;
+
+    if (!tokenToRevoke && refreshToRevoke) {
+      const refreshed = await refreshTokens(refreshToRevoke);
+      if (refreshed) {
+        tokenToRevoke = refreshed.access_token;
+        refreshToRevoke = refreshed.refresh_token;
+      }
+    }
+
+    if (tokenToRevoke) {
       await apiFetch<void>("/auth/logout", {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${accessToken}`,
+          Authorization: `Bearer ${tokenToRevoke}`,
           "Content-Type": "application/json",
         },
         body: JSON.stringify(
-          refreshToken ? { refresh_token: refreshToken } : {}
+          refreshToRevoke ? { refresh_token: refreshToRevoke } : {}
         ),
       });
     }

@@ -2,31 +2,184 @@
 @tailwind components;
 @tailwind utilities;
 
+@property --mood {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+
 :root {
-  --background: #f8fafc;
-  --foreground: #0f172a;
-  --card: #ffffff;
-  --border: #e2e8f0;
-  --muted: #475569;
-  --accent: #4f46e5;
-  --positive: #047857;
-  --negative: #b91c1c;
+  /* Ink & Saffron — warm newsprint paper (light) */
+  --background: 246 243 236; /* #f6f3ec */
+  --foreground: 18 20 26; /* #12141a */
+  --card: 252 250 245; /* #fcfaf5 */
+  --border: 221 214 199; /* #ddd6c7 */
+  --muted: 87 83 74; /* #57534a — AA vs paper & card */
+  --accent: 154 82 0; /* #9a5200 — darkened saffron, AA vs paper */
+  --accent-foreground: 252 250 245; /* #fcfaf5 — AA on #9a5200 */
+  --positive: 4 120 87; /* #047857 — AA vs paper */
+  --negative: 194 37 58; /* #c2253a — AA vs paper */
+  --glow: 91 61 245; /* #5b3df5 */
+
+  --mood: 0;
+  --grain-opacity: 0.03;
+  --aurora-opacity: 0.22;
+  --spotlight-alpha: 0.07;
+
+  color-scheme: light;
 }
 
 .dark {
-  --background: #020617;
-  --foreground: #f1f5f9;
-  --card: #0f172a;
-  --border: #1e293b;
-  --muted: #94a3b8;
-  --accent: #818cf8;
-  --positive: #34d399;
-  --negative: #f87171;
+  /* Ink & Saffron — near-black ink (dark-first) */
+  --background: 7 9 15; /* #07090f */
+  --foreground: 243 241 236; /* #f3f1ec */
+  --card: 15 19 28; /* #0f131c */
+  --border: 38 45 62; /* #262d3e */
+  --muted: 148 160 184; /* #94a0b8 — AA vs ink & card */
+  --accent: 255 166 43; /* #ffa62b — saffron */
+  --accent-foreground: 7 9 15; /* #07090f — AA on #ffa62b */
+  --positive: 34 197 139; /* #22c58b — mint */
+  --negative: 255 92 108; /* #ff5c6c — coral */
+  --glow: 124 92 255; /* #7c5cff — violet */
+
+  --grain-opacity: 0.04;
+  --aurora-opacity: 0.32;
+  --spotlight-alpha: 0.1;
+
+  color-scheme: dark;
+}
+
+html {
+  transition: --mood 1000ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 body {
-  background-color: var(--background);
-  color: var(--foreground);
+  background-color: rgb(var(--background));
+  color: rgb(var(--foreground));
+}
+
+/* Subtle film-grain overlay (tiny inline SVG noise data-URI, ~4% dark / ~3% light) */
+.film-grain {
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
+  background-repeat: repeat;
+  background-size: 180px 180px;
+  opacity: var(--grain-opacity);
+}
+
+/* Aurora drift — transform ONLY (compositor thread, zero layout/paint thrash) */
+@keyframes aurora-drift-a {
+  0%,
+  100% {
+    transform: translate3d(-6%, -4%, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(8%, 6%, 0) scale(1.08);
+  }
+}
+
+@keyframes aurora-drift-b {
+  0%,
+  100% {
+    transform: translate3d(6%, 4%, 0) scale(1.04);
+  }
+  50% {
+    transform: translate3d(-7%, -6%, 0) scale(0.95);
+  }
+}
+
+@keyframes aurora-drift-c {
+  0%,
+  100% {
+    transform: translate3d(0%, 5%, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(5%, -5%, 0) scale(1.06);
+  }
+}
+
+.aurora-blob-a {
+  animation: aurora-drift-a 26s ease-in-out infinite;
+}
+
+.aurora-blob-b {
+  animation: aurora-drift-b 32s ease-in-out infinite;
+}
+
+.aurora-blob-c {
+  animation: aurora-drift-c 38s ease-in-out infinite;
+}
+
+.aurora-mood-up {
+  opacity: calc(max(var(--mood), 0) * 0.85);
+  transition: opacity 900ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.aurora-mood-down {
+  opacity: calc(max(calc(var(--mood) * -1), 0) * 0.85);
+  transition: opacity 900ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Pointer spotlight (hidden on touch devices and reduced motion) */
+.ambient-spotlight {
+  background: radial-gradient(
+    520px circle at var(--mx, 50%) var(--my, 35%),
+    rgb(var(--accent) / var(--spotlight-alpha)),
+    transparent 70%
+  );
+  opacity: 0;
+  transition: opacity 300ms ease;
+}
+
+.ambient-spotlight[data-active="true"] {
+  opacity: 1;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .ambient-spotlight {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aurora-blob-a,
+  .aurora-blob-b,
+  .aurora-blob-c {
+    animation: none;
+  }
+  .ambient-spotlight {
+    display: none;
+  }
+  html {
+    transition: none;
+  }
+}
+
+/* 1px translucent gradient border for GlassCard and floating dock.
+ * Kept inside @layer components without setting `position` so utility
+ * classes like `fixed`, `sticky`, or `relative` always win. */
+@layer components {
+  .glass-card-border::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1px;
+    background: linear-gradient(
+      135deg,
+      rgb(var(--foreground) / 0.14),
+      rgb(var(--border) / 0.45) 45%,
+      rgb(var(--accent) / 0.2)
+    );
+    -webkit-mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    mask-composite: exclude;
+    pointer-events: none;
+  }
 }
 
 @layer utilities {

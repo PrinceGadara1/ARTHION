@@ -12,6 +12,20 @@ export class ApiError extends Error {
   }
 }
 
+const DEFAULT_TIMEOUT_MS = 10_000;
+
+function isTimeoutError(err: unknown, timeoutSignal: AbortSignal): boolean {
+  if (timeoutSignal.aborted) {
+    return true;
+  }
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "name" in err &&
+    (err as { name?: unknown }).name === "TimeoutError"
+  );
+}
+
 interface BackendErrorBody {
   error?: unknown;
   code?: unknown;
@@ -29,36 +43,56 @@ export interface ApiFetchOptions extends RequestInit {
    * NEVER set on requests that read cookies or user-specific data.
    */
   revalidate?: number;
+  /**
+   * Per-request timeout in milliseconds (defaults to 10_000).
+   */
+  timeoutMs?: number;
 }
 
 export async function apiFetch<T>(
   path: string,
   init: ApiFetchOptions = {}
 ): Promise<T> {
-  const { revalidate, next, ...restInit } = init;
+  const {
+    revalidate,
+    next,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    signal: callerSignal,
+    ...restInit
+  } = init;
   const headers = new Headers(restInit.headers);
   if (!headers.has("Accept")) {
     headers.set("Accept", "application/json");
   }
+
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const signal = callerSignal
+    ? AbortSignal.any([callerSignal, timeoutSignal])
+    : timeoutSignal;
 
   const fetchInit: RequestInit =
     revalidate !== undefined
       ? {
           ...restInit,
           headers,
+          signal,
           next: { ...next, revalidate },
         }
       : {
           cache: "no-store",
           ...restInit,
           headers,
+          signal,
           ...(next !== undefined ? { next } : {}),
         };
 
   let response: Response;
   try {
     response = await fetch(buildUrl(path), fetchInit);
-  } catch {
+  } catch (err) {
+    if (isTimeoutError(err, timeoutSignal)) {
+      throw new ApiError(504, "API timed out");
+    }
     throw new ApiError(503, "API unreachable");
   }
 
@@ -87,7 +121,10 @@ export async function apiFetch<T>(
 
   try {
     return (await response.json()) as T;
-  } catch {
+  } catch (err) {
+    if (isTimeoutError(err, timeoutSignal)) {
+      throw new ApiError(504, "API timed out");
+    }
     throw new ApiError(502, "Invalid JSON response from API");
   }
 }

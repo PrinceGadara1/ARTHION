@@ -14,6 +14,8 @@ import type { components } from "@/types/api";
 
 export type UserResponse = components["schemas"]["UserResponse"];
 
+const REFRESH_TIMEOUT_MS = 5_000;
+
 function isTokenPair(value: unknown): value is AuthTokenPair {
   if (typeof value !== "object" || value === null) {
     return false;
@@ -46,6 +48,7 @@ export async function refreshTokens(
     const response = await fetch(`${baseUrl}/auth/refresh`, {
       method: "POST",
       cache: "no-store",
+      signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
       headers: {
         Accept: "application/json",
         "Content-Type": "application/json",

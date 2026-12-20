@@ -12,12 +12,14 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
+import numpy as np
 import pandas as pd
 from fastapi.testclient import TestClient
 
 from config.settings import API_PREFIX, API_STALE_DAYS, SEBI_DISCLAIMER, SIGNAL_HORIZON_DAYS
-from src.api.deps import get_store
+from src.api.deps import get_redis_client, get_store
 from src.api.main import create_app
+from src.api.services.stock_service import SIMILAR_CACHE_TTL_SECONDS, rank_similar
 from src.database.data_store import DataStore
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -53,6 +55,19 @@ class _FakeStockStore:
 
     def get_ohlcv(self, symbols, start=None, end=None) -> pd.DataFrame:
         self.calls.append(("get_ohlcv", symbols))
+        if isinstance(symbols, (list, tuple, set)):
+            frames = [
+                self._ohlcv[str(s).strip().upper().removesuffix(".NS")]
+                for s in symbols
+                if str(s).strip().upper().removesuffix(".NS") in self._ohlcv
+            ]
+            if not frames:
+                return pd.DataFrame()
+            df = pd.concat(frames, ignore_index=True)
+            if start is not None and "timestamp" in df.columns:
+                start_ts = pd.to_datetime(start, utc=True)
+                df = df[pd.to_datetime(df["timestamp"], utc=True) >= start_ts]
+            return df
         key = str(symbols).upper()
         return self._ohlcv.get(key, pd.DataFrame())
 
@@ -97,7 +112,7 @@ class _FakeStockStore:
         self.closed = True
 
 
-def _make_client(fake_store: _FakeStockStore) -> TestClient:
+def _make_client(fake_store: _FakeStockStore, fake_redis: object | None = None) -> TestClient:
     app = create_app()
 
     def _override() -> Generator[_FakeStockStore, None, None]:
@@ -107,6 +122,7 @@ def _make_client(fake_store: _FakeStockStore) -> TestClient:
             fake_store.close()
 
     app.dependency_overrides[get_store] = _override
+    app.dependency_overrides[get_redis_client] = lambda: fake_redis
     return TestClient(app)
 
 
@@ -368,6 +384,10 @@ def test_get_profile_ok_and_nan_coercion() -> None:
 
     assert body["fundamentals"]["pe_ratio"] == 25.5
     assert body["fundamentals"]["pb_ratio"] is None
+    assert body["fundamentals"]["revenue_growth"] is None
+    assert body["fundamentals"]["week52_high"] is None
+    assert body["fundamentals"]["week52_low"] is None
+    assert body["fundamentals"]["week52_position"] is None
     assert body["fundamentals"]["updated_at"] is None
 
     assert body["technicals"]["sma_200"] is None
@@ -695,3 +715,203 @@ def test_datastore_get_recent_ohlcv_sql_limit_and_ordering() -> None:
         assert store.get_recent_ohlcv("", 10).empty
     finally:
         store.close()
+
+
+class _FakeRedis:
+    def __init__(self) -> None:
+        self.store: dict[str, str] = {}
+        self.ttls: dict[str, int] = {}
+        self.get_calls: list[str] = []
+        self.setex_calls: list[tuple[str, int]] = []
+
+    def get(self, key: str) -> str | None:
+        self.get_calls.append(key)
+        return self.store.get(key)
+
+    def setex(self, key: str, ttl: int, value: str) -> bool:
+        self.setex_calls.append((key, ttl))
+        self.ttls[key] = ttl
+        self.store[key] = value
+        return True
+
+
+def test_profile_fundamentals_revenue_growth_and_week52_range() -> None:
+    # 100 daily bars: low starts at 100, high peaks at 200, final close is 175 -> pos = 0.75
+    dates = pd.bdate_range("2026-06-01", periods=100, freq="B")
+    ohlcv_df = pd.DataFrame(
+        [
+            {
+                "symbol": "TCS",
+                "timestamp": datetime(d.year, d.month, d.day, 10, 0, tzinfo=timezone.utc),
+                "open": 150.0,
+                "high": 200.0 if i == 40 else 160.0,
+                "low": 100.0 if i == 10 else 140.0,
+                "close": 175.0 if i == 99 else 150.0,
+                "volume": 100000,
+                "vwap": 150.0,
+            }
+            for i, d in enumerate(dates)
+        ]
+    )
+    fund_df = pd.DataFrame(
+        [
+            {
+                "symbol": "TCS",
+                "pe_ratio": 28.0,
+                "pb_ratio": 12.0,
+                "market_cap": 15000000000000,
+                "roe": 0.45,
+                "debt_equity": 0.05,
+                "revenue_growth": 0.1125,
+                "updated_at": datetime(2026, 12, 18, 10, 0, tzinfo=timezone.utc),
+            }
+        ]
+    )
+    client = _make_client(
+        _FakeStockStore(
+            ohlcv_by_symbol={"TCS": ohlcv_df},
+            fundamentals_by_symbol={"TCS": fund_df},
+        )
+    )
+
+    resp = client.get(f"{API_PREFIX}/stocks/TCS?days=30")
+    assert resp.status_code == 200
+    body = resp.json()
+    # Requested OHLCV window stays 30 bars while 52-week uses up to 252 bars
+    assert len(body["ohlcv"]) == 30
+    f = body["fundamentals"]
+    assert f["revenue_growth"] == 0.1125
+    assert f["week52_high"] == 200.0
+    assert f["week52_low"] == 100.0
+    assert f["week52_position"] == 0.75
+
+    # Fewer than 60 bars -> 52-week fields are None
+    short_client = _make_client(
+        _FakeStockStore(
+            ohlcv_by_symbol={"TCS": ohlcv_df.tail(59).reset_index(drop=True)},
+            fundamentals_by_symbol={"TCS": fund_df},
+        )
+    )
+    short_body = short_client.get(f"{API_PREFIX}/stocks/TCS?days=30").json()
+    assert short_body["fundamentals"]["revenue_growth"] == 0.1125
+    assert short_body["fundamentals"]["week52_high"] is None
+    assert short_body["fundamentals"]["week52_low"] is None
+    assert short_body["fundamentals"]["week52_position"] is None
+
+
+def test_rank_similar_sector_bonus_and_min_overlap_skip() -> None:
+    rng = np.random.default_rng(42)
+    dates = pd.bdate_range("2025-01-01", periods=160, freq="B")
+    base = rng.normal(0.0, 0.01, size=160)
+    # Peer same-sector slightly lower raw corr than cross-sector, but +0.15 bonus lifts it first
+    same_sec = base * 0.85 + rng.normal(0.0, 0.006, size=160)
+    cross_sec = base * 0.90 + rng.normal(0.0, 0.005, size=160)
+    short_peer = base.copy()
+    short_peer[:50] = np.nan  # only 110 valid days < 120
+
+    returns_df = pd.DataFrame(
+        {
+            "TCS": base,
+            "INFY": same_sec,
+            "HDFCBANK": cross_sec,
+            "WIPRO": short_peer,
+        },
+        index=dates,
+    )
+    sector_map = {
+        "TCS": "IT",
+        "INFY": "IT",
+        "WIPRO": "IT",
+        "HDFCBANK": "Financial Services",
+    }
+
+    ranked = rank_similar(returns_df, sector_map, "TCS", limit=5)
+    symbols = [r["symbol"] for r in ranked]
+    # WIPRO has only 110 overlapping days -> skipped without error
+    assert "WIPRO" not in symbols
+    assert symbols == ["INFY", "HDFCBANK"]
+    # Raw correlation stays honest (<= 1.0) and HDFCBANK has slightly higher raw corr
+    by_sym = {r["symbol"]: r for r in ranked}
+    assert by_sym["HDFCBANK"]["correlation"] > by_sym["INFY"]["correlation"]
+    assert all(-1.0 <= r["correlation"] <= 1.0 for r in ranked)
+
+    # Without sector bonus, higher raw correlation ranks first
+    no_bonus = rank_similar(returns_df, sector_map, "TCS", limit=5, sector_bonus=0.0)
+    assert [r["symbol"] for r in no_bonus] == ["HDFCBANK", "INFY"]
+
+
+def test_get_similar_endpoint_and_redis_cache() -> None:
+    rng = np.random.default_rng(7)
+    # Recent trading dates within the last 365 days relative to IST now
+    end_date = datetime.now(IST).date() - timedelta(days=1)
+    dates = pd.bdate_range(end=end_date, periods=150, freq="B")
+    r_base = rng.normal(0.0005, 0.012, size=150)
+    r_infy = r_base * 0.9 + rng.normal(0.0, 0.004, size=150)
+    r_rel = rng.normal(0.0, 0.012, size=150)
+
+    def _bars(sym: str, rets: np.ndarray, start_price: float) -> pd.DataFrame:
+        prices = start_price * np.cumprod(1.0 + rets)
+        return pd.DataFrame(
+            [
+                {
+                    "symbol": sym,
+                    "timestamp": datetime(d.year, d.month, d.day, 10, 0, tzinfo=timezone.utc),
+                    "open": float(p),
+                    "high": float(p) * 1.01,
+                    "low": float(p) * 0.99,
+                    "close": float(p),
+                    "volume": 100000,
+                    "vwap": float(p),
+                }
+                for d, p in zip(dates, prices)
+            ]
+        )
+
+    fake_store = _FakeStockStore(
+        ohlcv_by_symbol={
+            "TCS": _bars("TCS", r_base, 3800.0),
+            "INFY": _bars("INFY", r_infy, 1600.0),
+            "RELIANCE": _bars("RELIANCE", r_rel, 1300.0),
+        },
+        latest_closes=pd.DataFrame(
+            [
+                {"symbol": "INFY", "trade_date": end_date, "close": 1620.0, "prev_close": 1600.0},
+                {"symbol": "RELIANCE", "trade_date": end_date, "close": 1290.0, "prev_close": 1300.0},
+            ]
+        ),
+        latest_signals=pd.DataFrame(
+            [
+                {
+                    "symbol": "INFY",
+                    "trade_date": end_date,
+                    "horizon_days": SIGNAL_HORIZON_DAYS,
+                    "signal": "BUY",
+                }
+            ]
+        ),
+    )
+    fake_redis = _FakeRedis()
+    client = _make_client(fake_store, fake_redis=fake_redis)
+
+    resp = client.get(f"{API_PREFIX}/stocks/tcs.ns/similar?limit=2")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["symbol"] == "TCS"
+    assert body["count"] == 2
+    assert body["similar"][0]["symbol"] == "INFY"
+    assert body["similar"][0]["sector"] == "IT"
+    assert body["similar"][0]["close"] == 1620.0
+    assert body["similar"][0]["day_change_pct"] == 1.25
+    assert body["similar"][0]["signal"] == "BUY"
+    assert fake_redis.ttls.get("similar:TCS:2") == SIMILAR_CACHE_TTL_SECONDS
+
+    # Second call hits Redis cache without calling store.get_ohlcv again
+    calls_before = sum(1 for name, _ in fake_store.calls if name == "get_ohlcv")
+    resp2 = client.get(f"{API_PREFIX}/stocks/TCS/similar?limit=2")
+    assert resp2.status_code == 200
+    assert resp2.json() == body
+    calls_after = sum(1 for name, _ in fake_store.calls if name == "get_ohlcv")
+    assert calls_after == calls_before
+
+    # Unknown symbol -> 404
+    assert client.get(f"{API_PREFIX}/stocks/XYZZ/similar").status_code == 404

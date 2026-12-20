@@ -4,11 +4,13 @@ import { env } from "@/lib/env";
 
 export class ApiError extends Error {
   public readonly status: number;
+  public readonly retryAfter: string | null;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, retryAfter: string | null = null) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.retryAfter = retryAfter;
   }
 }
 
@@ -112,7 +114,8 @@ export async function apiFetch<T>(
       // Non-JSON error body: keep HTTP status and statusText fallback.
     }
 
-    throw new ApiError(status, message);
+    const retryAfter = response.headers.get("retry-after");
+    throw new ApiError(status, message, retryAfter);
   }
 
   if (response.status === 204) {

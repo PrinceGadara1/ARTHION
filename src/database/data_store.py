@@ -787,17 +787,14 @@ class DataStore:
 
     def get_daily_sentiment(
         self,
-        symbol: str,
+        symbol: str | None = None,
         start: str | date | None = None,
         end: str | date | None = None,
     ) -> pd.DataFrame:
         """
-        Fetch daily_sentiment rows for a symbol from TimescaleDB ordered by trade_date.
+        Fetch daily_sentiment rows from TimescaleDB ordered by symbol and trade_date.
+        When ``symbol`` is None, returns rows for all symbols in a single query.
         """
-        clean_sym = symbol.strip().upper()
-        if clean_sym.endswith((".NS", ".BO")):
-            clean_sym = clean_sym[:-3]
-
         cols = [
             "symbol",
             "trade_date",
@@ -806,26 +803,35 @@ class DataStore:
             "n_articles",
             "computed_at",
         ]
-        if not clean_sym:
-            return pd.DataFrame(columns=cols)
+        where_clauses: list[str] = []
+        params: dict[str, Any] = {}
 
-        query_parts = [
-            "SELECT symbol, trade_date, finbert_score, vader_score, n_articles, computed_at",
-            "FROM daily_sentiment",
-            "WHERE symbol = :symbol",
-        ]
-        params: dict[str, Any] = {"symbol": clean_sym}
+        if symbol is not None:
+            clean_sym = symbol.strip().upper()
+            if clean_sym.endswith((".NS", ".BO")):
+                clean_sym = clean_sym[:-3]
+            if not clean_sym:
+                return pd.DataFrame(columns=cols)
+            where_clauses.append("symbol = :symbol")
+            params["symbol"] = clean_sym
 
         if start is not None:
-            query_parts.append("AND trade_date >= :start")
+            where_clauses.append("trade_date >= :start")
             params["start"] = pd.to_datetime(start).date()
 
         if end is not None:
-            query_parts.append("AND trade_date <= :end")
+            where_clauses.append("trade_date <= :end")
             params["end"] = pd.to_datetime(end).date()
 
-        query_parts.append("ORDER BY trade_date")
-        stmt = text(" ".join(query_parts))
+        where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+        stmt = text(
+            f"""
+            SELECT symbol, trade_date, finbert_score, vader_score, n_articles, computed_at
+            FROM daily_sentiment
+            {where_sql}
+            ORDER BY symbol, trade_date
+            """
+        )
 
         with self._engine.connect() as conn:
             df = pd.read_sql(stmt, conn, params=params)

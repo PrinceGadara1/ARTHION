@@ -1,10 +1,13 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { BarChart3, Newspaper, Sparkles, Users } from "lucide-react";
 
-import { GlassCard } from "@/components/motion/GlassCard";
-import { Reveal } from "@/components/motion/Reveal";
+import { AnalysisCard } from "@/components/stock/AnalysisCard";
+import { FundamentalsCard } from "@/components/stock/FundamentalsCard";
+import { NewsFeed } from "@/components/stock/NewsFeed";
 import { PriceChartClient } from "@/components/stock/PriceChartClient";
+import { SignalCardClient } from "@/components/stock/SignalCardClient";
+import { SignalTeaser } from "@/components/stock/SignalTeaser";
+import { SimilarCompanies } from "@/components/stock/SimilarCompanies";
 import { StockHero } from "@/components/stock/StockHero";
 import { ApiError, apiFetch } from "@/lib/api";
 import { getUser } from "@/lib/session";
@@ -13,6 +16,8 @@ import type { components } from "@/types/api";
 type StockProfileResponse = components["schemas"]["StockProfileResponse"];
 type StockOHLCVResponse = components["schemas"]["StockOHLCVResponse"];
 type StockListResponse = components["schemas"]["StockListResponse"];
+type StockNewsResponse = components["schemas"]["StockNewsResponse"];
+type SimilarStocksResponse = components["schemas"]["SimilarStocksResponse"];
 
 export const dynamic = "force-dynamic";
 
@@ -121,29 +126,53 @@ export default async function StockDetailPage({
   let profile: StockProfileResponse;
   let ohlcv: StockOHLCVResponse;
   let listSnapshot: StockListResponse | null = null;
+  let newsArticles: StockNewsResponse["articles"] = [];
+  let newsError = false;
+  let similarData: SimilarStocksResponse | null = null;
+  let similarFailed = false;
   let loggedIn = false;
+  let isPremium = false;
 
   try {
-    const [profileRes, ohlcvRes, listRes, user] = await Promise.all([
-      apiFetch<StockProfileResponse>(`/stocks/${encoded}`, { revalidate: 60 }),
-      apiFetch<StockOHLCVResponse>(`/stocks/${encoded}/ohlcv?days=750`, {
-        revalidate: 60,
-      }),
-      apiFetch<StockListResponse>("/stocks", { revalidate: 60 }).catch(
-        () => null
-      ),
-      getUser().catch(() => null),
-    ]);
+    const [profileRes, ohlcvRes, listRes, newsRes, similarRes, user] =
+      await Promise.all([
+        apiFetch<StockProfileResponse>(`/stocks/${encoded}`, { revalidate: 60 }),
+        apiFetch<StockOHLCVResponse>(`/stocks/${encoded}/ohlcv?days=750`, {
+          revalidate: 60,
+        }),
+        apiFetch<StockListResponse>("/stocks", { revalidate: 60 }).catch(
+          () => null
+        ),
+        apiFetch<StockNewsResponse>(`/stocks/${encoded}/news?limit=20`, {
+          revalidate: 60,
+        }).catch(() => null),
+        apiFetch<SimilarStocksResponse>(`/stocks/${encoded}/similar?limit=5`, {
+          revalidate: 3600,
+        }).catch(() => null),
+        getUser().catch(() => null),
+      ]);
     profile = profileRes;
     ohlcv = ohlcvRes;
     listSnapshot = listRes;
+    if (newsRes) {
+      newsArticles = newsRes.articles ?? [];
+    } else {
+      newsError = true;
+    }
+    if (similarRes) {
+      similarData = similarRes;
+    } else {
+      similarFailed = true;
+    }
     loggedIn = user !== null;
+    isPremium = user?.tier === "premium";
   } catch (err) {
     if (err instanceof ApiError && err.status === 404) {
       notFound();
     }
     throw err;
   }
+  const fetchedAtIso = new Date().toISOString();
 
   const summary = listSnapshot?.stocks.find((item) => item.symbol === profile.symbol);
   const derived = deriveDayChange(ohlcv.bars);
@@ -172,62 +201,52 @@ export default async function StockDetailPage({
         />
       </section>
 
-      <Reveal inView delay={0.05}>
-        <section
-          aria-label="Stock research sections"
-          className="grid gap-4 md:grid-cols-2"
-        >
-          <PlaceholderCard
-            icon={<BarChart3 className="h-4 w-4 text-accent" aria-hidden="true" />}
-            title="Fundamentals"
-            description="Valuation ratios, ROE, debt-to-equity, revenue growth, and 52-week range position."
+      <section aria-label="Trading signal">
+        {loggedIn ? (
+          <SignalCardClient symbol={profile.symbol} loggedIn={loggedIn} />
+        ) : (
+          <SignalTeaser
+            loginHref={`/login?next=${encodeURIComponent(`/stocks/${profile.symbol}`)}`}
           />
-          <PlaceholderCard
-            icon={<Sparkles className="h-4 w-4 text-accent" aria-hidden="true" />}
-            title="AI Analysis"
-            description="Grounded research brief citing verified macro context, company news, and key risks."
-          />
-          <PlaceholderCard
-            icon={<Newspaper className="h-4 w-4 text-accent" aria-hidden="true" />}
-            title="Recent News"
-            description="Sentiment-scored headlines and summaries linked to this ticker."
-          />
-          <PlaceholderCard
-            icon={<Users className="h-4 w-4 text-accent" aria-hidden="true" />}
-            title="Similar Companies"
-            description="NIFTY 50 peers ranked by 1-year daily-return correlation and sector alignment."
-          />
-        </section>
-      </Reveal>
+        )}
+      </section>
+
+      <section aria-label="AI analysis">
+        <AnalysisCard
+          symbol={profile.symbol}
+          analysis={profile.analysis ?? null}
+          loggedIn={loggedIn}
+          isPremium={isPremium}
+        />
+      </section>
+
+      <section aria-label="Recent news">
+        <NewsFeed
+          symbol={profile.symbol}
+          articles={newsArticles}
+          fetchedAtIso={fetchedAtIso}
+          error={newsError}
+        />
+      </section>
+
+      <section aria-label="Fundamentals">
+        <FundamentalsCard
+          fundamentals={profile.fundamentals ?? null}
+          currentPrice={lastClose}
+        />
+      </section>
+
+      <section aria-label="Similar companies">
+        <SimilarCompanies
+          symbol={profile.symbol}
+          data={similarData}
+          failed={similarFailed}
+        />
+      </section>
 
       <footer className="border-t border-border/60 pt-4 text-xs text-muted">
         {profile.disclaimer}
       </footer>
     </div>
-  );
-}
-
-function PlaceholderCard({
-  icon,
-  title,
-  description,
-}: {
-  icon: React.ReactNode;
-  title: string;
-  description: string;
-}) {
-  return (
-    <GlassCard className="p-5">
-      <div className="flex items-center gap-2">
-        {icon}
-        <h2 className="text-sm font-semibold tracking-tight text-foreground">
-          {title}
-        </h2>
-      </div>
-      <p className="mt-2 text-sm text-muted">{description}</p>
-      <p className="mt-4 inline-flex items-center rounded-full border border-border/70 bg-background/50 px-2.5 py-0.5 font-mono text-[11px] uppercase tracking-wider text-muted">
-        Coming next
-      </p>
-    </GlassCard>
   );
 }

@@ -260,8 +260,19 @@ export function PriceChart({
   const isDark = resolvedTheme !== "light";
   const liveTick = usePrice(symbol);
 
-  const initialBars = useMemo(() => normalizeOhlcBars(bars), [bars]);
-  const initialData = useMemo(() => enrichBars(initialBars), [initialBars]);
+  const lastBarTime =
+    bars.length > 0 ? (bars[bars.length - 1]?.timestamp ?? "") : "";
+  const barsKey = `${symbol}:${bars.length}:${lastBarTime}`;
+
+  const normalized = useMemo(() => {
+    const clean = normalizeOhlcBars(bars);
+    return { bars: clean, data: enrichBars(clean) };
+    // Intentionally keyed by barsKey (symbol + length + last bar timestamp) so
+    // router.refresh() returning a new array with identical data never resets zoom.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [barsKey]);
+  const initialBars = normalized.bars;
+  const initialData = normalized.data;
 
   const [range, setRange] = useState<RangeKey>("6M");
   const [showMa20, setShowMa20] = useState(true);

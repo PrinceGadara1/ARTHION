@@ -11,11 +11,12 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BeforeValidator, Field
 
-from src.api.deps import get_optional_user, get_store
+from src.api.deps import get_optional_user, get_redis_client, get_store
 from src.api.schemas import (
     ERROR_RESPONSES,
     RiskLevel,
     ScreenerResponse,
+    ScreenerUniverseResponse,
     SectorStr,
     SignalLevel,
     empty_str_to_none,
@@ -93,3 +94,24 @@ def screen_stocks(
         min_confidence=min_confidence,
         limit=limit,
     )
+
+
+@router.get(
+    "/universe",
+    response_model=ScreenerUniverseResponse,
+    summary="Get full NIFTY 50 screener universe",
+    description=(
+        "Public endpoint returning all 50 NIFTY 50 stocks enriched with fundamentals "
+        "(market_cap, pe_ratio) and 7-day article-weighted FinBERT sentiment trend "
+        "for client-side screening. Missing values stay null (never fabricated as 0). "
+        "Cached in Redis for 120 seconds."
+    ),
+    tags=["screener"],
+    responses=ERROR_RESPONSES,
+)
+def get_screener_universe(
+    store: DataStore = Depends(get_store),
+    redis_client: Any = Depends(get_redis_client),
+) -> ScreenerUniverseResponse:
+    """Return the cached full NIFTY 50 screener universe."""
+    return ScreenerService(store).get_universe(redis_client=redis_client)

@@ -631,6 +631,61 @@ class ScreenerResponse(BaseModel):
     )
 
 
+SentimentTrend = Literal["improving", "deteriorating", "flat"]
+
+
+class ScreenerUniverseItem(BaseModel):
+    """Single NIFTY 50 row in ``GET /api/v1/screener/universe``."""
+
+    symbol: str
+    sector: str | None = None
+    close: OptionalFloat = None
+    day_change_pct: OptionalFloat = None
+    market_cap: OptionalFloat = None
+    pe_ratio: OptionalFloat = None
+    signal: str | None = None
+    confidence: OptionalFloat = None
+    risk_rating: str | None = None
+    sentiment_score_7d: OptionalFloat = None
+    sentiment_trend: SentimentTrend | None = None
+    n_articles_7d: int | None = None
+
+
+class ScreenerUniverseResponse(BaseModel):
+    """Response payload for ``GET /api/v1/screener/universe``."""
+
+    as_of: OptionalDate = None
+    count: int
+    stocks: list[ScreenerUniverseItem]
+    disclaimer: str
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "as_of": "2026-12-18",
+                "count": 1,
+                "stocks": [
+                    {
+                        "symbol": "RELIANCE",
+                        "sector": "Energy",
+                        "close": 1258.4,
+                        "day_change_pct": 1.15,
+                        "market_cap": 16861543530496.0,
+                        "pe_ratio": 20.5,
+                        "signal": "BUY",
+                        "confidence": 0.72,
+                        "risk_rating": "Medium",
+                        "sentiment_score_7d": 0.28,
+                        "sentiment_trend": "improving",
+                        "n_articles_7d": 6,
+                    }
+                ],
+                "disclaimer": "This is not investment advice. AI predictions are probabilistic.",
+            }
+        }
+    )
+
+
 class MarketBreadth(BaseModel):
     """Daily advance/decline counts across NIFTY 50 stocks with valid 1-day returns."""
 

@@ -304,6 +304,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/nifty/macro": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get macro factor cards and FII/DII flows
+         * @description Public endpoint returning daily macro factor cards (SPX, INDIAVIX, USDINR, BRENT) with the last 30 valid trading sessions each from ``macro_daily`` (missing series and null closes are omitted, never defaulted to 0), plus the last 10 sessions of FII/DII cash-market net flows and their 5-session sums from ``fii_dii_flows`` (unit: INR crore, as stored). Cached in Redis for 5 minutes.
+         */
+        get: operations["get_nifty_macro_api_v1_nifty_macro_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/screener": {
         parameters: {
             query?: never;
@@ -316,6 +336,26 @@ export interface paths {
          * @description Filter and rank NIFTY 50 stocks by signal strength (SELL < HOLD < BUY), maximum risk rating (Low < Medium < High), sector, and minimum confidence (premium subscription required for min_confidence; other filters are public), sorted by confidence descending. Note: stocks with risk_rating='Unknown' (or missing risk) are excluded whenever max_risk is supplied.
          */
         get: operations["screen_stocks_api_v1_screener_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/screener/universe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get full NIFTY 50 screener universe
+         * @description Public endpoint returning all 50 NIFTY 50 stocks enriched with fundamentals (market_cap, pe_ratio) and 7-day article-weighted FinBERT sentiment trend for client-side screening. Missing values stay null (never fabricated as 0). Cached in Redis for 120 seconds.
+         */
+        get: operations["get_screener_universe_api_v1_screener_universe_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -441,6 +481,43 @@ export interface components {
             code: number;
         };
         /**
+         * FiiDiiFlowPoint
+         * @description Single session institutional net flow from ``fii_dii_flows``.
+         */
+        FiiDiiFlowPoint: {
+            /**
+             * Trade Date
+             * Format: date
+             */
+            trade_date: string;
+            /**
+             * Fii Net
+             * @description FII net cash-market flow in INR crore (as stored in fii_dii_flows).
+             */
+            fii_net?: number | null;
+            /**
+             * Dii Net
+             * @description DII net cash-market flow in INR crore (as stored in fii_dii_flows).
+             */
+            dii_net?: number | null;
+        };
+        /**
+         * FlowsSummary
+         * @description 5-session rolling sum of institutional net flows in INR crore.
+         */
+        FlowsSummary: {
+            /**
+             * Fii Net 5D
+             * @description Sum of fii_net over the last 5 available sessions (INR crore).
+             */
+            fii_net_5d?: number | null;
+            /**
+             * Dii Net 5D
+             * @description Sum of dii_net over the last 5 available sessions (INR crore).
+             */
+            dii_net_5d?: number | null;
+        };
+        /**
          * FundamentalsSummary
          * @description Latest fundamental valuation metrics and 52-week price range for a stock.
          */
@@ -521,6 +598,61 @@ export interface components {
         LogoutRequest: {
             /** Refresh Token */
             refresh_token?: string | null;
+        };
+        /**
+         * MacroFactorCard
+         * @description Snapshot and 30-session history for a single macro factor card.
+         */
+        MacroFactorCard: {
+            /**
+             * Key
+             * @description Macro series key (SPX, INDIAVIX, USDINR, BRENT).
+             */
+            key: string;
+            /**
+             * Label
+             * @description Human-readable display label.
+             */
+            label: string;
+            /**
+             * Unit
+             * @description Measurement unit (pts, %, INR, USD/bbl).
+             */
+            unit: string;
+            /** Latest */
+            latest: number;
+            /** Prev */
+            prev?: number | null;
+            /** Change */
+            change?: number | null;
+            /**
+             * Change Pct
+             * @description 1-session percentage change ((latest - prev) / prev * 100).
+             */
+            change_pct?: number | null;
+            /**
+             * As Of
+             * Format: date
+             */
+            as_of: string;
+            /**
+             * Series
+             * @description Up to the last 30 valid trading sessions ordered ascending by date.
+             */
+            series?: components["schemas"]["MacroSeriesPoint"][];
+        };
+        /**
+         * MacroSeriesPoint
+         * @description Single daily close observation in a macro factor sparkline series.
+         */
+        MacroSeriesPoint: {
+            /**
+             * Date
+             * Format: date
+             */
+            date: string;
+            /** Value */
+            value: number;
         };
         /**
          * MarketBreadth
@@ -673,6 +805,130 @@ export interface components {
             finbert_label?: string | null;
             /** Vader Compound */
             vader_compound?: number | null;
+        };
+        /**
+         * NiftyMacroResponse
+         * @description Macro factor cards and FII/DII flows for ``GET /api/v1/nifty/macro``.
+         *
+         *     Series values come directly from ``macro_daily``; missing series or null
+         *     closes are omitted rather than defaulted to zero. Flow values are returned
+         *     as stored in ``fii_dii_flows`` (INR crore).
+         * @example {
+         *       "as_of": "2026-12-18",
+         *       "cards": [
+         *         {
+         *           "as_of": "2026-12-17",
+         *           "change": 46.35,
+         *           "change_pct": 0.6482,
+         *           "key": "SPX",
+         *           "label": "S&P 500",
+         *           "latest": 7196.6,
+         *           "prev": 7150.25,
+         *           "series": [
+         *             {
+         *               "date": "2026-12-16",
+         *               "value": 7150.25
+         *             },
+         *             {
+         *               "date": "2026-12-17",
+         *               "value": 7196.6
+         *             }
+         *           ],
+         *           "unit": "pts"
+         *         },
+         *         {
+         *           "as_of": "2026-12-18",
+         *           "change": -0.46,
+         *           "change_pct": -3.2624,
+         *           "key": "INDIAVIX",
+         *           "label": "India VIX",
+         *           "latest": 13.64,
+         *           "prev": 14.1,
+         *           "series": [
+         *             {
+         *               "date": "2026-12-17",
+         *               "value": 14.1
+         *             },
+         *             {
+         *               "date": "2026-12-18",
+         *               "value": 13.64
+         *             }
+         *           ],
+         *           "unit": "%"
+         *         },
+         *         {
+         *           "as_of": "2026-12-18",
+         *           "change": 0.175,
+         *           "change_pct": 0.1898,
+         *           "key": "USDINR",
+         *           "label": "USD/INR",
+         *           "latest": 92.385,
+         *           "prev": 92.21,
+         *           "series": [
+         *             {
+         *               "date": "2026-12-17",
+         *               "value": 92.21
+         *             },
+         *             {
+         *               "date": "2026-12-18",
+         *               "value": 92.385
+         *             }
+         *           ],
+         *           "unit": "INR"
+         *         },
+         *         {
+         *           "as_of": "2026-12-18",
+         *           "change": 1.26,
+         *           "change_pct": 1.4631,
+         *           "key": "BRENT",
+         *           "label": "Brent crude",
+         *           "latest": 87.38,
+         *           "prev": 86.12,
+         *           "series": [
+         *             {
+         *               "date": "2026-12-17",
+         *               "value": 86.12
+         *             },
+         *             {
+         *               "date": "2026-12-18",
+         *               "value": 87.38
+         *             }
+         *           ],
+         *           "unit": "USD/bbl"
+         *         }
+         *       ],
+         *       "disclaimer": "This is not investment advice. AI predictions are probabilistic.",
+         *       "flows": [
+         *         {
+         *           "dii_net": 3344.6,
+         *           "fii_net": 683.64,
+         *           "trade_date": "2026-12-07"
+         *         },
+         *         {
+         *           "dii_net": 14879.4,
+         *           "fii_net": -10230.39,
+         *           "trade_date": "2026-12-08"
+         *         }
+         *       ],
+         *       "flows_summary": {
+         *         "dii_net_5d": 21253.25,
+         *         "fii_net_5d": -9810.74
+         *       }
+         *     }
+         */
+        NiftyMacroResponse: {
+            /** As Of */
+            as_of?: string | null;
+            /** Cards */
+            cards?: components["schemas"]["MacroFactorCard"][];
+            /**
+             * Flows
+             * @description Up to the last 10 sessions ordered ascending by trade_date (INR crore).
+             */
+            flows?: components["schemas"]["FiiDiiFlowPoint"][];
+            flows_summary?: components["schemas"]["FlowsSummary"];
+            /** Disclaimer */
+            disclaimer: string;
         };
         /**
          * NiftyPredictionResponse
@@ -828,6 +1084,71 @@ export interface components {
             count: number;
             /** Stocks */
             stocks: components["schemas"]["StockListItem"][];
+            /** Disclaimer */
+            disclaimer: string;
+        };
+        /**
+         * ScreenerUniverseItem
+         * @description Single NIFTY 50 row in ``GET /api/v1/screener/universe``.
+         */
+        ScreenerUniverseItem: {
+            /** Symbol */
+            symbol: string;
+            /** Sector */
+            sector?: string | null;
+            /** Close */
+            close?: number | null;
+            /** Day Change Pct */
+            day_change_pct?: number | null;
+            /** Market Cap */
+            market_cap?: number | null;
+            /** Pe Ratio */
+            pe_ratio?: number | null;
+            /** Signal */
+            signal?: string | null;
+            /** Confidence */
+            confidence?: number | null;
+            /** Risk Rating */
+            risk_rating?: string | null;
+            /** Sentiment Score 7D */
+            sentiment_score_7d?: number | null;
+            /** Sentiment Trend */
+            sentiment_trend?: ("improving" | "deteriorating" | "flat") | null;
+            /** N Articles 7D */
+            n_articles_7d?: number | null;
+        };
+        /**
+         * ScreenerUniverseResponse
+         * @description Response payload for ``GET /api/v1/screener/universe``.
+         * @example {
+         *       "as_of": "2026-12-18",
+         *       "count": 1,
+         *       "disclaimer": "This is not investment advice. AI predictions are probabilistic.",
+         *       "stocks": [
+         *         {
+         *           "close": 1258.4,
+         *           "confidence": 0.72,
+         *           "day_change_pct": 1.15,
+         *           "market_cap": 16861543530496,
+         *           "n_articles_7d": 6,
+         *           "pe_ratio": 20.5,
+         *           "risk_rating": "Medium",
+         *           "sector": "Energy",
+         *           "sentiment_score_7d": 0.28,
+         *           "sentiment_trend": "improving",
+         *           "signal": "BUY",
+         *           "symbol": "RELIANCE"
+         *         }
+         *       ]
+         *     }
+         */
+        ScreenerUniverseResponse: {
+            /** As Of */
+            as_of?: string | null;
+            /** Count */
+            count: number;
+            /** Stocks */
+            stocks: components["schemas"]["ScreenerUniverseItem"][];
             /** Disclaimer */
             disclaimer: string;
         };
@@ -2251,6 +2572,71 @@ export interface operations {
             };
         };
     };
+    get_nifty_macro_api_v1_nifty_macro_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NiftyMacroResponse"];
+                };
+            };
+            /** @description Missing, invalid, expired, or revoked credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Requested symbol, resource, or task was not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Resource conflict (e.g. email already registered) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request path, query, or body validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Rate limit exceeded (see Retry-After header) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     screen_stocks_api_v1_screener_get: {
         parameters: {
             query?: {
@@ -2278,6 +2664,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ScreenerResponse"];
+                };
+            };
+            /** @description Missing, invalid, expired, or revoked credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Requested symbol, resource, or task was not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Resource conflict (e.g. email already registered) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request path, query, or body validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Rate limit exceeded (see Retry-After header) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    get_screener_universe_api_v1_screener_universe_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScreenerUniverseResponse"];
                 };
             };
             /** @description Missing, invalid, expired, or revoked credentials */

@@ -524,6 +524,161 @@ class NiftyPredictionResponse(BaseModel):
     )
 
 
+class MacroSeriesPoint(BaseModel):
+    """Single daily close observation in a macro factor sparkline series."""
+
+    date: date
+    value: float
+
+
+class MacroFactorCard(BaseModel):
+    """Snapshot and 30-session history for a single macro factor card."""
+
+    key: str = Field(description="Macro series key (SPX, INDIAVIX, USDINR, BRENT).")
+    label: str = Field(description="Human-readable display label.")
+    unit: str = Field(description="Measurement unit (pts, %, INR, USD/bbl).")
+    latest: float
+    prev: OptionalFloat = None
+    change: OptionalFloat = None
+    change_pct: OptionalFloat = Field(
+        default=None,
+        description="1-session percentage change ((latest - prev) / prev * 100).",
+    )
+    as_of: date
+    series: list[MacroSeriesPoint] = Field(
+        default_factory=list,
+        description="Up to the last 30 valid trading sessions ordered ascending by date.",
+    )
+
+
+class FiiDiiFlowPoint(BaseModel):
+    """Single session institutional net flow from ``fii_dii_flows``."""
+
+    trade_date: date
+    fii_net: OptionalFloat = Field(
+        default=None,
+        description="FII net cash-market flow in INR crore (as stored in fii_dii_flows).",
+    )
+    dii_net: OptionalFloat = Field(
+        default=None,
+        description="DII net cash-market flow in INR crore (as stored in fii_dii_flows).",
+    )
+
+
+class FlowsSummary(BaseModel):
+    """5-session rolling sum of institutional net flows in INR crore."""
+
+    fii_net_5d: OptionalFloat = Field(
+        default=None,
+        description="Sum of fii_net over the last 5 available sessions (INR crore).",
+    )
+    dii_net_5d: OptionalFloat = Field(
+        default=None,
+        description="Sum of dii_net over the last 5 available sessions (INR crore).",
+    )
+
+
+class NiftyMacroResponse(BaseModel):
+    """Macro factor cards and FII/DII flows for ``GET /api/v1/nifty/macro``.
+
+    Series values come directly from ``macro_daily``; missing series or null
+    closes are omitted rather than defaulted to zero. Flow values are returned
+    as stored in ``fii_dii_flows`` (INR crore).
+    """
+
+    as_of: date | None = None
+    cards: list[MacroFactorCard] = Field(default_factory=list)
+    flows: list[FiiDiiFlowPoint] = Field(
+        default_factory=list,
+        description="Up to the last 10 sessions ordered ascending by trade_date (INR crore).",
+    )
+    flows_summary: FlowsSummary = Field(default_factory=FlowsSummary)
+    disclaimer: str
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "as_of": "2026-12-18",
+                "cards": [
+                    {
+                        "key": "SPX",
+                        "label": "S&P 500",
+                        "unit": "pts",
+                        "latest": 7196.6,
+                        "prev": 7150.25,
+                        "change": 46.35,
+                        "change_pct": 0.6482,
+                        "as_of": "2026-12-17",
+                        "series": [
+                            {"date": "2026-12-16", "value": 7150.25},
+                            {"date": "2026-12-17", "value": 7196.6},
+                        ],
+                    },
+                    {
+                        "key": "INDIAVIX",
+                        "label": "India VIX",
+                        "unit": "%",
+                        "latest": 13.64,
+                        "prev": 14.1,
+                        "change": -0.46,
+                        "change_pct": -3.2624,
+                        "as_of": "2026-12-18",
+                        "series": [
+                            {"date": "2026-12-17", "value": 14.1},
+                            {"date": "2026-12-18", "value": 13.64},
+                        ],
+                    },
+                    {
+                        "key": "USDINR",
+                        "label": "USD/INR",
+                        "unit": "INR",
+                        "latest": 92.385,
+                        "prev": 92.21,
+                        "change": 0.175,
+                        "change_pct": 0.1898,
+                        "as_of": "2026-12-18",
+                        "series": [
+                            {"date": "2026-12-17", "value": 92.21},
+                            {"date": "2026-12-18", "value": 92.385},
+                        ],
+                    },
+                    {
+                        "key": "BRENT",
+                        "label": "Brent crude",
+                        "unit": "USD/bbl",
+                        "latest": 87.38,
+                        "prev": 86.12,
+                        "change": 1.26,
+                        "change_pct": 1.4631,
+                        "as_of": "2026-12-18",
+                        "series": [
+                            {"date": "2026-12-17", "value": 86.12},
+                            {"date": "2026-12-18", "value": 87.38},
+                        ],
+                    },
+                ],
+                "flows": [
+                    {
+                        "trade_date": "2026-12-07",
+                        "fii_net": 683.64,
+                        "dii_net": 3344.6,
+                    },
+                    {
+                        "trade_date": "2026-12-08",
+                        "fii_net": -10230.39,
+                        "dii_net": 14879.4,
+                    },
+                ],
+                "flows_summary": {
+                    "fii_net_5d": -9810.74,
+                    "dii_net_5d": 21253.25,
+                },
+                "disclaimer": "This is not investment advice. AI predictions are probabilistic.",
+            }
+        }
+    )
+
+
 class SignalLevel(str, Enum):
     """Ordered trading signal levels (SELL < HOLD < BUY)."""
 

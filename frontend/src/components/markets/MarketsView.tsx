@@ -42,14 +42,34 @@ function formatIstDate(raw?: string | null): string | null {
   }).format(parsed);
 }
 
+const IST_ISO_DATE_FMT = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Kolkata",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+function toIstIsoDate(raw?: string | null): string | null {
+  if (!raw) {
+    return null;
+  }
+  const parsed = new Date(raw.includes("T") ? raw : `${raw}T00:00:00+05:30`);
+  if (Number.isNaN(parsed.getTime())) {
+    return null;
+  }
+  return IST_ISO_DATE_FMT.format(parsed);
+}
+
 interface MarketsViewProps {
   initialData: MarketOverviewResponse;
   loggedIn?: boolean;
+  todayIst?: string;
 }
 
 export function MarketsView({
   initialData,
   loggedIn = false,
+  todayIst,
 }: MarketsViewProps) {
   const { data, isFetching, isError } = useQuery<MarketOverviewResponse>({
     queryKey: ["overview"],
@@ -60,19 +80,40 @@ export function MarketsView({
   });
 
   const istDate = formatIstDate(data.as_of);
+  const asOfIso = toIstIsoDate(data.as_of);
+  const referenceTodayIst = todayIst ?? IST_ISO_DATE_FMT.format(new Date());
+  const isTodayIst = asOfIso !== null && asOfIso === referenceTodayIst;
 
   return (
     <Stagger className="mx-auto max-w-6xl space-y-6">
       <StaggerItem>
         <header className="flex flex-wrap items-end justify-between gap-4 pb-1">
           <div className="space-y-2">
-            {istDate && (
+            {istDate && isTodayIst && (
               <p className="font-mono text-xs uppercase tracking-[0.16em] text-accent [font-variant-caps:all-small-caps]">
                 {istDate} · IST
               </p>
             )}
+            {!isTodayIst && (
+              <p className="font-mono text-xs uppercase tracking-[0.16em] text-accent [font-variant-caps:all-small-caps]">
+                Latest available close · IST
+              </p>
+            )}
             <h1 className="font-display text-4xl leading-[1.05] tracking-tight text-foreground sm:text-5xl lg:text-6xl">
-              Today in the <span className="italic text-accent">market</span>
+              {isTodayIst ? (
+                <>
+                  Today in the <span className="italic text-accent">market</span>
+                </>
+              ) : (
+                <>
+                  Latest <span className="italic text-accent">session</span>
+                  {istDate ? (
+                    <span className="mt-1 block font-mono text-base font-medium tracking-normal text-muted sm:text-lg">
+                      {istDate}
+                    </span>
+                  ) : null}
+                </>
+              )}
             </h1>
             <p className="max-w-2xl font-sans text-sm text-muted sm:text-base">
               NIFTY 50 breadth, benchmark indices, sector performance, and daily movers.

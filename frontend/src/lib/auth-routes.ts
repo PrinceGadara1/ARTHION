@@ -1,6 +1,6 @@
 import { safeNextPath } from "@/lib/safe-next";
 
-export const PROTECTED_PATHS = ["/portfolio", "/settings"] as const;
+export const PROTECTED_PATHS = ["/watchlist", "/settings"] as const;
 export const AUTH_PATHS = ["/login", "/register"] as const;
 
 export function isProtectedPath(pathname: string): boolean {

@@ -7,11 +7,12 @@ import {
 
 describe("isProtectedPath", () => {
   it.each([
-    ["/portfolio", true],
-    ["/portfolio/holdings", true],
+    ["/watchlist", true],
+    ["/watchlist/alerts", true],
     ["/settings", true],
     ["/settings/profile", true],
-    ["/portfolios", false],
+    ["/watchlists", false],
+    ["/portfolio", false],
     ["/settings-demo", false],
     ["/", false],
     ["/login", false],
@@ -23,11 +24,11 @@ describe("isProtectedPath", () => {
 
 describe("buildLoginRedirectPath", () => {
   it("encodes safe paths and preserves query strings", () => {
-    expect(buildLoginRedirectPath("/portfolio")).toBe(
-      "/login?next=%2Fportfolio"
+    expect(buildLoginRedirectPath("/watchlist")).toBe(
+      "/login?next=%2Fwatchlist"
     );
-    expect(buildLoginRedirectPath("/portfolio", "?tab=signals")).toBe(
-      "/login?next=%2Fportfolio%3Ftab%3Dsignals"
+    expect(buildLoginRedirectPath("/watchlist", "?tab=signals")).toBe(
+      "/login?next=%2Fwatchlist%3Ftab%3Dsignals"
     );
   });
 

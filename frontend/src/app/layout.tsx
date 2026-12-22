@@ -3,7 +3,7 @@ import { Instrument_Serif } from "next/font/google";
 import localFont from "next/font/local";
 import { ThemeProvider } from "next-themes";
 
-import { AmbientBackground } from "@/components/motion/AmbientBackground";
+import { AmbientBackgroundLoader } from "@/components/motion/AmbientBackgroundLoader";
 import { Providers } from "@/components/providers";
 import { Sidebar } from "@/components/shell/Sidebar";
 import { Topbar } from "@/components/shell/Topbar";
@@ -13,15 +13,17 @@ import "./globals.css";
 const geistSans = localFont({
   src: "./fonts/GeistVF.woff",
   variable: "--font-geist-sans",
-  weight: "100 900",
+  weight: "400 600",
   display: "swap",
+  preload: false,
 });
 
 const geistMono = localFont({
   src: "./fonts/GeistMonoVF.woff",
   variable: "--font-geist-mono",
-  weight: "100 900",
+  weight: "400 600",
   display: "swap",
+  preload: false,
 });
 
 const instrumentSerif = Instrument_Serif({
@@ -30,6 +32,7 @@ const instrumentSerif = Instrument_Serif({
   style: ["normal", "italic"],
   variable: "--font-instrument-serif",
   display: "swap",
+  preload: true,
 });
 
 const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000";
@@ -80,7 +83,7 @@ export default function RootLayout({
       <body className="min-h-screen bg-background font-sans text-foreground antialiased selection:bg-accent/25 selection:text-foreground">
         <ThemeProvider attribute="class" defaultTheme="dark" enableSystem>
           <Providers>
-            <AmbientBackground />
+            <AmbientBackgroundLoader />
             <a
               href="#content"
               className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-full focus:bg-accent focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-accent-foreground focus:shadow-lg focus:outline-none focus:ring-2 focus:ring-accent focus:ring-offset-2 focus:ring-offset-background"

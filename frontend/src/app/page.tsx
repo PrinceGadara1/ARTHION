@@ -32,11 +32,19 @@ const websiteJsonLd = {
     "NIFTY 50 market overview, benchmark indices, market breadth, sector heatmap, and top daily movers.",
 };
 
+const IST_ISO_DATE = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Kolkata",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
 export default async function MarketsPage() {
   const [initialData, user] = await Promise.all([
     apiFetch<MarketOverviewResponse>("/market/overview", { revalidate: 60 }),
     getUser(),
   ]);
+  const todayIst = IST_ISO_DATE.format(new Date());
 
   return (
     <>
@@ -46,7 +54,11 @@ export default async function MarketsPage() {
           __html: JSON.stringify(websiteJsonLd).replace(/</g, "\\u003c"),
         }}
       />
-      <MarketsView initialData={initialData} loggedIn={user !== null} />
+      <MarketsView
+        initialData={initialData}
+        loggedIn={user !== null}
+        todayIst={todayIst}
+      />
     </>
   );
 }

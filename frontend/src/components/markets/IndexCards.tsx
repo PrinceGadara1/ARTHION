@@ -40,20 +40,56 @@ function formatAsOfLabel(ts?: string | null, fallbackDate?: string | null): stri
   }).format(parsed);
 }
 
-function formatRelativeAge(ts: string, nowMs: number): string {
+function formatQuoteTimeIST(parsedMs: number): string {
+  return new Intl.DateTimeFormat("en-IN", {
+    timeStyle: "short",
+    timeZone: "Asia/Kolkata",
+  }).format(new Date(parsedMs));
+}
+
+function formatShortAge(seconds: number): string {
+  if (seconds < 60) {
+    return `${seconds}s ago`;
+  }
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) {
+    return `${minutes}m ago`;
+  }
+  return `${Math.floor(minutes / 60)}h ago`;
+}
+
+function formatQuoteStatus(
+  ts: string,
+  nowMs: number,
+  receivedAt?: number
+): string {
   const parsed = Date.parse(ts);
   if (Number.isNaN(parsed)) {
     return `As of ${ts}`;
   }
-  const seconds = Math.max(0, Math.floor((nowMs - parsed) / 1000));
-  if (seconds < 60) {
-    return `updated ${seconds}s ago`;
+  const quoteAgeSeconds = Math.max(0, Math.floor((nowMs - parsed) / 1000));
+  if (quoteAgeSeconds >= 3600) {
+    return `As of ${formatAsOfLabel(ts)} IST`;
   }
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) {
-    return `updated ${minutes}m ago`;
+
+  const timeLabel = `${formatQuoteTimeIST(parsed)} IST`;
+  const hasReceivedAt = receivedAt !== undefined && Number.isFinite(receivedAt);
+  const checkedSeconds = hasReceivedAt
+    ? Math.max(0, Math.floor((nowMs - receivedAt) / 1000))
+    : null;
+
+  if (quoteAgeSeconds < 120) {
+    // Use receivedAt so the timer resets on every 15s tick even while yfinance's
+    // 1m bar timestamp stays pinned to the start of the minute.
+    const ageSeconds = checkedSeconds ?? quoteAgeSeconds;
+    return `Quote ${timeLabel} · updated ${formatShortAge(ageSeconds)}`;
   }
-  return `As of ${formatAsOfLabel(ts)} IST`;
+
+  const delayMinutes = Math.floor(quoteAgeSeconds / 60);
+  if (checkedSeconds !== null) {
+    return `Quote ${timeLabel} (${delayMinutes}m delayed) · updated ${formatShortAge(checkedSeconds)}`;
+  }
+  return `Quote ${timeLabel} (${delayMinutes}m delayed)`;
 }
 
 function StatusBadge({ loggedIn }: { loggedIn: boolean }) {
@@ -101,6 +137,7 @@ function IndexCard({
 
   const livePrice = liveTick?.price;
   const liveTs = liveTick?.ts ?? null;
+  const liveReceivedAt = liveTick?.receivedAt;
 
   useEffect(() => {
     if (livePrice === undefined) {
@@ -205,7 +242,7 @@ function IndexCard({
 
           <p className="mt-4 font-mono text-xs tabular-nums text-muted">
             {liveTs
-              ? formatRelativeAge(liveTs, nowMs)
+              ? formatQuoteStatus(liveTs, nowMs, liveReceivedAt)
               : `As of ${formatAsOfLabel(index.ts, asOf)} IST`}
           </p>
         </div>

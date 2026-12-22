@@ -9,9 +9,10 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 
+import type { ReactNode } from "react";
+
 import { AnimatedNumber } from "@/components/motion/AnimatedNumber";
 import { GlassCard } from "@/components/motion/GlassCard";
-import { Reveal } from "@/components/motion/Reveal";
 import { formatPct } from "@/lib/format";
 
 interface StockHeroProps {
@@ -23,6 +24,7 @@ interface StockHeroProps {
   confidence: number | null;
   riskRating: string | null;
   asOfDate: string | null;
+  actionSlot?: ReactNode;
 }
 
 const PRICE_FORMAT: Intl.NumberFormatOptions = {
@@ -83,6 +85,7 @@ export function StockHero({
   confidence,
   riskRating,
   asOfDate,
+  actionSlot,
 }: StockHeroProps) {
   const hasChange = dayChangePct !== null && Number.isFinite(dayChangePct);
   const isUp = hasChange && dayChangePct > 0;
@@ -106,7 +109,7 @@ export function StockHero({
   const { Icon: RiskIcon, classes: riskClasses } = riskMeta(riskRating);
 
   return (
-    <Reveal>
+    <div>
       <div className="mb-3">
         <Link
           href="/"
@@ -124,6 +127,7 @@ export function StockHero({
               <h1 className="font-display text-4xl leading-none tracking-tight text-foreground sm:text-5xl lg:text-6xl">
                 {symbol}
               </h1>
+              {actionSlot}
               {sector && (
                 <span className="inline-flex items-center rounded-full border border-border/80 bg-background/50 px-3 py-1 text-xs font-medium text-muted">
                   {sector}
@@ -198,6 +202,6 @@ export function StockHero({
           </div>
         </header>
       </GlassCard>
-    </Reveal>
+    </div>
   );
 }

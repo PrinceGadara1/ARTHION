@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 
 import { MotionProvider } from "@/components/motion/MotionProvider";
+import { Toaster } from "@/components/ui/Toaster";
 
 export function Providers({ children }: { children: ReactNode }) {
   const [queryClient] = useState(
@@ -19,7 +20,10 @@ export function Providers({ children }: { children: ReactNode }) {
 
   return (
     <QueryClientProvider client={queryClient}>
-      <MotionProvider>{children}</MotionProvider>
+      <MotionProvider>
+        {children}
+        <Toaster />
+      </MotionProvider>
     </QueryClientProvider>
   );
 }

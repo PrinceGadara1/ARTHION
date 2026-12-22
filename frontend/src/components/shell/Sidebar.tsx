@@ -1,8 +1,8 @@
 import {
-  Briefcase,
   LineChart,
   Settings,
   SlidersHorizontal,
+  Star,
   TrendingUp,
 } from "lucide-react";
 
@@ -20,9 +20,9 @@ const NAV_ITEMS = [
     icon: SlidersHorizontal,
   },
   {
-    href: "/portfolio",
-    label: "Portfolio",
-    icon: Briefcase,
+    href: "/watchlist",
+    label: "Watchlist",
+    icon: Star,
   },
   {
     href: "/nifty",

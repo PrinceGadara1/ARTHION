@@ -37,10 +37,10 @@ afterEach(() => {
 
 describe("requireUser", () => {
   it("redirects to /login?next=... when there is no session", async () => {
-    await expect(requireUser("/portfolio")).rejects.toThrow(
-      "NEXT_REDIRECT:/login?next=%2Fportfolio"
+    await expect(requireUser("/watchlist")).rejects.toThrow(
+      "NEXT_REDIRECT:/login?next=%2Fwatchlist"
     );
-    expect(redirectMock).toHaveBeenCalledWith("/login?next=%2Fportfolio");
+    expect(redirectMock).toHaveBeenCalledWith("/login?next=%2Fwatchlist");
   });
 
   it("sanitizes unsafe next paths before redirecting", async () => {

@@ -5,6 +5,7 @@ import type { WsStatus } from "@/lib/ws/useWebSocket";
 export interface PriceEntry {
   price: number;
   ts: string | null;
+  receivedAt: number;
 }
 
 interface PriceStoreState {
@@ -21,7 +22,7 @@ export const usePriceStore = create<PriceStoreState>((set) => ({
     set((state) => ({
       prices: {
         ...state.prices,
-        [symbol.trim().toUpperCase()]: { price, ts },
+        [symbol.trim().toUpperCase()]: { price, ts, receivedAt: Date.now() },
       },
     })),
   setStatus: (status) => set({ status }),

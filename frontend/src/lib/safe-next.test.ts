@@ -4,7 +4,7 @@ import { safeNextPath } from "@/lib/safe-next";
 
 describe("safeNextPath", () => {
   it.each([
-    ["/portfolio", "/portfolio"],
+    ["/watchlist", "/watchlist"],
     ["//evil.com", "/"],
     ["https://evil.com", "/"],
     ["/\\evil.com", "/"],

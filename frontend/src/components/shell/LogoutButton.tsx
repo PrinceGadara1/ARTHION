@@ -4,6 +4,10 @@ import { LogOut } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
+import { clearPushSyncFlag, unsubscribeFromPush } from "@/lib/push/client";
+
+const UNSUBSCRIBE_TIMEOUT_MS = 3_000;
+
 export function LogoutButton() {
   const router = useRouter();
   const [pending, setPending] = useState(false);
@@ -14,6 +18,23 @@ export function LogoutButton() {
     }
     setPending(true);
     try {
+      // A browser push subscription must not keep receiving the previous user's alerts.
+      let timerId: number | undefined;
+      try {
+        await Promise.race([
+          unsubscribeFromPush({ timeoutMs: UNSUBSCRIBE_TIMEOUT_MS }),
+          new Promise<void>((resolve) => {
+            timerId = window.setTimeout(resolve, UNSUBSCRIBE_TIMEOUT_MS);
+          }),
+        ]);
+      } catch {
+        // Never block logout if unsubscribing fails or times out.
+      } finally {
+        if (timerId !== undefined) {
+          window.clearTimeout(timerId);
+        }
+      }
+      clearPushSyncFlag();
       await fetch("/api/auth/logout", { method: "POST" });
     } finally {
       setPending(false);

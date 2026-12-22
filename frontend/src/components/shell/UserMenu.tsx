@@ -1,5 +1,6 @@
 import Link from "next/link";
 
+import { PushSessionSync } from "@/components/push/PushSessionSync";
 import { LogoutButton } from "@/components/shell/LogoutButton";
 import { getUser } from "@/lib/session";
 
@@ -33,6 +34,7 @@ export async function UserMenu() {
 
   return (
     <div className="flex items-center gap-2.5">
+      <PushSessionSync userId={user.id} />
       <span className="hidden max-w-[180px] truncate font-mono text-xs text-muted sm:inline">
         {user.email}
       </span>

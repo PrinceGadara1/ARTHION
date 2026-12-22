@@ -1,38 +1,79 @@
 import { Settings } from "lucide-react";
+import type { Metadata } from "next";
 import Link from "next/link";
 
+import { GlassCard } from "@/components/motion/GlassCard";
+import { NotificationsPanel } from "@/components/settings/NotificationsPanel";
+import { apiFetch } from "@/lib/api";
 import { requireUser } from "@/lib/session";
+import type { components } from "@/types/api";
+
+type PushPublicKeyResponse = components["schemas"]["PushPublicKeyResponse"];
 
 export const dynamic = "force-dynamic";
+
+export const metadata: Metadata = {
+  title: "Settings",
+  description: "Manage your StockX account and notification preferences.",
+};
 
 export default async function SettingsPage() {
   const user = await requireUser("/settings");
 
+  let vapidPublicKey: string | null = null;
+  try {
+    const keyResponse = await apiFetch<PushPublicKeyResponse>("/push/public-key", {
+      revalidate: 3600,
+    });
+    vapidPublicKey = keyResponse.public_key || null;
+  } catch {
+    vapidPublicKey = null;
+  }
+
   return (
-    <main className="min-h-screen bg-slate-50 px-6 py-16 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      <div className="mx-auto max-w-2xl rounded-xl border border-slate-200 bg-white p-8 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-        <div className="mb-4 flex items-center gap-3">
-          <Settings className="h-6 w-6 text-indigo-600 dark:text-indigo-400" />
-          <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
+    <div className="mx-auto max-w-2xl space-y-6">
+      <GlassCard className="p-6">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-border/80 bg-background/60 text-accent">
+            <Settings className="h-5 w-5" aria-hidden="true" />
+          </div>
+          <div>
+            <h1 className="font-display text-3xl tracking-tight text-foreground">
+              Settings
+            </h1>
+            <p className="text-sm text-muted">
+              Account details and browser alert preferences.
+            </p>
+          </div>
         </div>
-        <p className="text-sm text-slate-600 dark:text-slate-400">
-          Signed in as <span className="font-medium text-slate-900 dark:text-slate-100">{user.email}</span>{" "}
-          <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-xs font-medium uppercase text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
+
+        <div className="mt-5 flex flex-wrap items-center gap-2 text-sm text-muted">
+          <span>Signed in as</span>
+          <span className="font-mono font-medium text-foreground">
+            {user.email}
+          </span>
+          <span className="rounded-full border border-accent/30 bg-accent/10 px-2.5 py-0.5 text-xs font-medium uppercase text-accent">
             {user.tier}
           </span>
-        </p>
-        <p className="mt-4 text-xs text-slate-500 dark:text-slate-400">
-          Protected placeholder page (guarded by both <code>src/proxy.ts</code> and <code>requireUser()</code>).
-        </p>
-        <div className="mt-6 flex gap-4 text-sm">
-          <Link href="/portfolio" className="font-medium text-indigo-600 hover:underline dark:text-indigo-400">
-            Portfolio
+        </div>
+
+        <div className="mt-5 flex flex-wrap gap-4 border-t border-border/60 pt-4 text-sm">
+          <Link
+            href="/watchlist"
+            className="font-medium text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+          >
+            Watchlist
           </Link>
-          <Link href="/" className="text-slate-600 hover:underline dark:text-slate-400">
-            API Health
+          <Link
+            href="/"
+            className="text-muted hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+          >
+            Markets
           </Link>
         </div>
-      </div>
-    </main>
+      </GlassCard>
+
+      <NotificationsPanel vapidPublicKey={vapidPublicKey} />
+    </div>
   );
 }

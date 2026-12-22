@@ -1,20 +1,24 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { cache, Suspense } from "react";
 
+import { GlassCard } from "@/components/motion/GlassCard";
 import { AnalysisCard } from "@/components/stock/AnalysisCard";
 import { FundamentalsCard } from "@/components/stock/FundamentalsCard";
 import { NewsFeed } from "@/components/stock/NewsFeed";
 import { PriceChartClient } from "@/components/stock/PriceChartClient";
+import { PriceChartSkeleton } from "@/components/stock/PriceChartSkeleton";
+import { SetAlertButton } from "@/components/stock/SetAlertButton";
 import { SignalCardClient } from "@/components/stock/SignalCardClient";
 import { SignalTeaser } from "@/components/stock/SignalTeaser";
 import { SimilarCompanies } from "@/components/stock/SimilarCompanies";
 import { StockHero } from "@/components/stock/StockHero";
+import { WatchlistStar } from "@/components/stock/WatchlistStar";
 import { ApiError, apiFetch } from "@/lib/api";
 import { getUser } from "@/lib/session";
 import type { components } from "@/types/api";
 
 type StockProfileResponse = components["schemas"]["StockProfileResponse"];
-type StockOHLCVResponse = components["schemas"]["StockOHLCVResponse"];
 type StockListResponse = components["schemas"]["StockListResponse"];
 type StockNewsResponse = components["schemas"]["StockNewsResponse"];
 type SimilarStocksResponse = components["schemas"]["SimilarStocksResponse"];
@@ -23,12 +27,15 @@ export const dynamic = "force-dynamic";
 
 const SYMBOL_REGEX = /^[A-Z0-9&-]{1,20}(?:\.NS)?$/;
 
-const IST_DATE_FMT = new Intl.DateTimeFormat("en-CA", {
-  timeZone: "Asia/Kolkata",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-});
+const getProfile = cache(async (encoded: string) =>
+  apiFetch<StockProfileResponse>(`/stocks/${encoded}`, { revalidate: 60 })
+);
+
+const getListSnapshot = cache(async () =>
+  apiFetch<StockListResponse>("/stocks", { revalidate: 60 }).catch(() => null)
+);
+
+const getCurrentUser = cache(async () => getUser().catch(() => null));
 
 function parseSymbol(raw: string): string | null {
   let decoded: string;
@@ -44,31 +51,157 @@ function parseSymbol(raw: string): string | null {
   return candidate.replace(/\.NS$/, "");
 }
 
-function deriveDayChange(bars: StockOHLCVResponse["bars"]): {
-  lastClose: number | null;
-  dayChangePct: number | null;
-  asOfDate: string | null;
-} {
-  const valid = bars.filter(
-    (b) => b.close !== null && b.close !== undefined && Number.isFinite(b.close)
+function SectionSkeleton({
+  heightClass = "h-44",
+}: {
+  heightClass?: string;
+}) {
+  return (
+    <GlassCard className={`p-5 sm:p-6 ${heightClass}`} aria-busy="true">
+      <div className="h-4 w-36 animate-pulse rounded bg-border/60 motion-reduce:animate-none" />
+      <div className="mt-4 h-3.5 w-full animate-pulse rounded bg-border/40 motion-reduce:animate-none" />
+      <div className="mt-2.5 h-3.5 w-4/5 animate-pulse rounded bg-border/40 motion-reduce:animate-none" />
+      <div className="mt-2.5 h-3.5 w-2/3 animate-pulse rounded bg-border/35 motion-reduce:animate-none" />
+    </GlassCard>
   );
-  if (valid.length === 0) {
-    return { lastClose: null, dayChangePct: null, asOfDate: null };
-  }
-  const last = valid[valid.length - 1];
-  const lastClose = last.close as number;
-  const parsedTs = new Date(last.timestamp);
-  const asOfDate = Number.isNaN(parsedTs.getTime())
-    ? null
-    : IST_DATE_FMT.format(parsedTs);
+}
 
-  if (valid.length < 2) {
-    return { lastClose, dayChangePct: null, asOfDate };
+async function WatchlistStarSlot({
+  symbol,
+  sector,
+  close,
+  dayChangePct,
+  signal,
+  confidence,
+  riskRating,
+}: {
+  symbol: string;
+  sector: string | null;
+  close: number | null;
+  dayChangePct: number | null;
+  signal: string | null;
+  confidence: number | null;
+  riskRating: string | null;
+}) {
+  const user = await getCurrentUser();
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <WatchlistStar
+        symbol={symbol}
+        loggedIn={user !== null}
+        sector={sector}
+        close={close}
+        dayChangePct={dayChangePct}
+        signal={signal}
+        confidence={confidence}
+        riskRating={riskRating}
+      />
+      <SetAlertButton
+        symbol={symbol}
+        loggedIn={user !== null}
+        lastClose={close}
+      />
+    </div>
+  );
+}
+
+async function ChartSection({ symbol }: { symbol: string }) {
+  const user = await getCurrentUser();
+  return <PriceChartClient symbol={symbol} loggedIn={user !== null} />;
+}
+
+async function SignalSection({ symbol }: { symbol: string }) {
+  const user = await getCurrentUser();
+  if (user !== null) {
+    return <SignalCardClient symbol={symbol} loggedIn />;
   }
-  const prevClose = valid[valid.length - 2].close as number;
-  const dayChangePct =
-    prevClose !== 0 ? ((lastClose - prevClose) / prevClose) * 100 : null;
-  return { lastClose, dayChangePct, asOfDate };
+  return (
+    <SignalTeaser
+      loginHref={`/login?next=${encodeURIComponent(`/stocks/${symbol}`)}`}
+    />
+  );
+}
+
+async function AnalysisSection({
+  symbol,
+  encoded,
+}: {
+  symbol: string;
+  encoded: string;
+}) {
+  const [profile, user] = await Promise.all([
+    getProfile(encoded),
+    getCurrentUser(),
+  ]);
+  return (
+    <AnalysisCard
+      symbol={symbol}
+      analysis={profile.analysis ?? null}
+      loggedIn={user !== null}
+      isPremium={user?.tier === "premium"}
+    />
+  );
+}
+
+async function NewsSection({
+  symbol,
+  encoded,
+}: {
+  symbol: string;
+  encoded: string;
+}) {
+  const newsRes = await apiFetch<StockNewsResponse>(
+    `/stocks/${encoded}/news?limit=20`,
+    { revalidate: 60 }
+  ).catch(() => null);
+  return (
+    <NewsFeed
+      symbol={symbol}
+      articles={newsRes?.articles ?? []}
+      fetchedAtIso={new Date().toISOString()}
+      error={newsRes === null}
+    />
+  );
+}
+
+async function FundamentalsSection({
+  symbol,
+  encoded,
+}: {
+  symbol: string;
+  encoded: string;
+}) {
+  const [profile, listSnapshot] = await Promise.all([
+    getProfile(encoded),
+    getListSnapshot(),
+  ]);
+  const summary = listSnapshot?.stocks.find((item) => item.symbol === symbol);
+  return (
+    <FundamentalsCard
+      fundamentals={profile.fundamentals ?? null}
+      currentPrice={summary?.close ?? null}
+    />
+  );
+}
+
+async function SimilarSection({
+  symbol,
+  encoded,
+}: {
+  symbol: string;
+  encoded: string;
+}) {
+  const similarData = await apiFetch<SimilarStocksResponse>(
+    `/stocks/${encoded}/similar?limit=5`,
+    { revalidate: 3600 }
+  ).catch(() => null);
+  return (
+    <SimilarCompanies
+      symbol={symbol}
+      data={similarData}
+      failed={similarData === null}
+    />
+  );
 }
 
 export async function generateMetadata({
@@ -124,124 +257,91 @@ export default async function StockDetailPage({
   const encoded = encodeURIComponent(symbol);
 
   let profile: StockProfileResponse;
-  let ohlcv: StockOHLCVResponse;
   let listSnapshot: StockListResponse | null = null;
-  let newsArticles: StockNewsResponse["articles"] = [];
-  let newsError = false;
-  let similarData: SimilarStocksResponse | null = null;
-  let similarFailed = false;
-  let loggedIn = false;
-  let isPremium = false;
 
   try {
-    const [profileRes, ohlcvRes, listRes, newsRes, similarRes, user] =
-      await Promise.all([
-        apiFetch<StockProfileResponse>(`/stocks/${encoded}`, { revalidate: 60 }),
-        apiFetch<StockOHLCVResponse>(`/stocks/${encoded}/ohlcv?days=750`, {
-          revalidate: 60,
-        }),
-        apiFetch<StockListResponse>("/stocks", { revalidate: 60 }).catch(
-          () => null
-        ),
-        apiFetch<StockNewsResponse>(`/stocks/${encoded}/news?limit=20`, {
-          revalidate: 60,
-        }).catch(() => null),
-        apiFetch<SimilarStocksResponse>(`/stocks/${encoded}/similar?limit=5`, {
-          revalidate: 3600,
-        }).catch(() => null),
-        getUser().catch(() => null),
-      ]);
+    const [profileRes, listRes] = await Promise.all([
+      getProfile(encoded),
+      getListSnapshot(),
+    ]);
     profile = profileRes;
-    ohlcv = ohlcvRes;
     listSnapshot = listRes;
-    if (newsRes) {
-      newsArticles = newsRes.articles ?? [];
-    } else {
-      newsError = true;
-    }
-    if (similarRes) {
-      similarData = similarRes;
-    } else {
-      similarFailed = true;
-    }
-    loggedIn = user !== null;
-    isPremium = user?.tier === "premium";
   } catch (err) {
     if (err instanceof ApiError && err.status === 404) {
       notFound();
     }
     throw err;
   }
-  const fetchedAtIso = new Date().toISOString();
 
   const summary = listSnapshot?.stocks.find((item) => item.symbol === profile.symbol);
-  const derived = deriveDayChange(ohlcv.bars);
-  const lastClose = summary?.close ?? derived.lastClose;
-  const dayChangePct = summary?.day_change_pct ?? derived.dayChangePct;
-  const asOfDate = summary?.as_of ?? derived.asOfDate;
 
   return (
     <div className="mx-auto max-w-6xl space-y-6">
       <StockHero
         symbol={profile.symbol}
         sector={profile.sector ?? null}
-        lastClose={lastClose}
-        dayChangePct={dayChangePct}
+        lastClose={summary?.close ?? null}
+        dayChangePct={summary?.day_change_pct ?? null}
         signal={summary?.signal ?? null}
         confidence={summary?.confidence ?? null}
         riskRating={summary?.risk_rating ?? null}
-        asOfDate={asOfDate}
+        asOfDate={summary?.as_of ?? null}
+        actionSlot={
+          <Suspense
+            fallback={
+              <div aria-hidden="true" className="flex items-center gap-2">
+                <span className="inline-flex h-10 w-10 shrink-0 rounded-full border border-border/60 bg-background/40" />
+                <span className="inline-flex h-10 w-24 shrink-0 rounded-full border border-border/60 bg-background/40" />
+              </div>
+            }
+          >
+            <WatchlistStarSlot
+              symbol={profile.symbol}
+              sector={profile.sector ?? null}
+              close={summary?.close ?? null}
+              dayChangePct={summary?.day_change_pct ?? null}
+              signal={summary?.signal ?? null}
+              confidence={summary?.confidence ?? null}
+              riskRating={summary?.risk_rating ?? null}
+            />
+          </Suspense>
+        }
       />
 
       <section aria-label="Price chart">
-        <PriceChartClient
-          bars={ohlcv.bars}
-          symbol={profile.symbol}
-          loggedIn={loggedIn}
-        />
+        <Suspense fallback={<PriceChartSkeleton />}>
+          <ChartSection symbol={profile.symbol} />
+        </Suspense>
       </section>
 
       <section aria-label="Trading signal">
-        {loggedIn ? (
-          <SignalCardClient symbol={profile.symbol} loggedIn={loggedIn} />
-        ) : (
-          <SignalTeaser
-            loginHref={`/login?next=${encodeURIComponent(`/stocks/${profile.symbol}`)}`}
-          />
-        )}
+        <Suspense fallback={<SectionSkeleton heightClass="h-44" />}>
+          <SignalSection symbol={profile.symbol} />
+        </Suspense>
       </section>
 
       <section aria-label="AI analysis">
-        <AnalysisCard
-          symbol={profile.symbol}
-          analysis={profile.analysis ?? null}
-          loggedIn={loggedIn}
-          isPremium={isPremium}
-        />
+        <Suspense fallback={<SectionSkeleton heightClass="h-48" />}>
+          <AnalysisSection symbol={profile.symbol} encoded={encoded} />
+        </Suspense>
       </section>
 
       <section aria-label="Recent news">
-        <NewsFeed
-          symbol={profile.symbol}
-          articles={newsArticles}
-          fetchedAtIso={fetchedAtIso}
-          error={newsError}
-        />
+        <Suspense fallback={<SectionSkeleton heightClass="h-44" />}>
+          <NewsSection symbol={profile.symbol} encoded={encoded} />
+        </Suspense>
       </section>
 
       <section aria-label="Fundamentals">
-        <FundamentalsCard
-          fundamentals={profile.fundamentals ?? null}
-          currentPrice={lastClose}
-        />
+        <Suspense fallback={<SectionSkeleton heightClass="h-40" />}>
+          <FundamentalsSection symbol={profile.symbol} encoded={encoded} />
+        </Suspense>
       </section>
 
       <section aria-label="Similar companies">
-        <SimilarCompanies
-          symbol={profile.symbol}
-          data={similarData}
-          failed={similarFailed}
-        />
+        <Suspense fallback={<SectionSkeleton heightClass="h-40" />}>
+          <SimilarSection symbol={profile.symbol} encoded={encoded} />
+        </Suspense>
       </section>
 
       <footer className="border-t border-border/60 pt-4 text-xs text-muted">

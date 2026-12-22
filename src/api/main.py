@@ -19,13 +19,16 @@ from config.settings import API_CORS_ORIGINS, API_PREFIX
 from src.api.deps import get_store
 from src.api.errors import register_exception_handlers
 from src.api.rate_limit import RateLimitMiddleware
+from src.api.routers.alerts import router as alerts_router
 from src.api.routers.analysis import router as analysis_router
 from src.api.routers.auth import router as auth_router
 from src.api.routers.market import router as market_router
 from src.api.routers.nifty import router as nifty_router
+from src.api.routers.push import router as push_router
 from src.api.routers.screener import router as screener_router
 from src.api.routers.stocks import router as stocks_router
 from src.api.routers.stream import router as stream_router
+from src.api.routers.watchlist import router as watchlist_router
 from src.api.schemas import ERROR_RESPONSES, HealthResponse, ServiceHealth
 from src.database import postgres
 from src.database.data_store import DataStore
@@ -43,6 +46,9 @@ TAGS_METADATA = [
     {"name": "news", "description": "Ticker-tagged financial news and VADER/FinBERT sentiment."},
     {"name": "nifty", "description": "NIFTY 50 index next-day direction forecast."},
     {"name": "screener", "description": "Multi-filter screener over NIFTY 50 stocks."},
+    {"name": "watchlist", "description": "Per-user saved NIFTY 50 watchlist items and quotes."},
+    {"name": "alerts", "description": "Per-user price alerts with tier limits."},
+    {"name": "push", "description": "Web Push subscriptions, VAPID public key, and test notifications."},
     {"name": "analysis", "description": "On-demand asynchronous RAG + LLM stock analysis tasks."},
     {"name": "stream", "description": "Real-time WebSocket price feed backed by Redis pub/sub."},
 ]
@@ -150,6 +156,9 @@ def create_app(
     router.include_router(stocks_router)
     router.include_router(nifty_router)
     router.include_router(screener_router)
+    router.include_router(watchlist_router)
+    router.include_router(alerts_router)
+    router.include_router(push_router)
     router.include_router(analysis_router)
     application.include_router(router)
     application.include_router(stream_router)

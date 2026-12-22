@@ -10,6 +10,7 @@ import math
 from datetime import date, datetime
 from enum import Enum
 from typing import Annotated, Any, Literal
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -1022,3 +1023,188 @@ def analysis_df_to_summary(df: pd.DataFrame | None) -> StockAnalysisSummary | No
         disclaimer=clean_str(row.get("disclaimer")),
         created_at=coerce_optional_datetime(row.get("created_at")),
     )
+
+
+class WatchlistItem(BaseModel):
+    """Saved watchlist entry returned by ``GET /api/v1/watchlist``."""
+
+    symbol: str
+    added_at: OptionalDatetime = None
+
+
+class WatchlistResponse(BaseModel):
+    """Response payload for ``GET /api/v1/watchlist``."""
+
+    count: int
+    items: list[WatchlistItem]
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "count": 1,
+                "items": [
+                    {
+                        "symbol": "TCS",
+                        "added_at": "2026-12-21T16:00:00Z",
+                    }
+                ],
+            }
+        }
+    )
+
+
+class WatchlistItemResponse(BaseModel):
+    """Response payload for idempotent ``PUT /api/v1/watchlist/{symbol}``."""
+
+    symbol: str
+    added: bool
+
+    model_config = ConfigDict(
+        json_schema_extra={"example": {"symbol": "TCS", "added": True}}
+    )
+
+
+class WatchlistQuoteItem(BaseModel):
+    """Watchlist entry joined with latest quote, signal, confidence, and risk."""
+
+    symbol: str
+    added_at: OptionalDatetime = None
+    sector: str | None = None
+    close: OptionalFloat = None
+    day_change_pct: OptionalFloat = None
+    signal: str | None = None
+    confidence: OptionalFloat = None
+    risk_rating: str | None = None
+    as_of: OptionalDate = None
+    is_stale: bool | None = None
+
+
+class WatchlistQuotesResponse(BaseModel):
+    """Response payload for ``GET /api/v1/watchlist/quotes``."""
+
+    count: int
+    items: list[WatchlistQuoteItem]
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "count": 1,
+                "items": [
+                    {
+                        "symbol": "TCS",
+                        "added_at": "2026-12-21T16:00:00Z",
+                        "sector": "IT",
+                        "close": 4120.5,
+                        "day_change_pct": 1.25,
+                        "signal": "BUY",
+                        "confidence": 0.72,
+                        "risk_rating": "Medium",
+                        "as_of": "2026-12-21",
+                        "is_stale": False,
+                    }
+                ],
+            }
+        }
+    )
+
+
+AlertDirection = Literal["above", "below"]
+AlertStatus = Literal["active", "triggered", "cancelled"]
+
+
+def validate_https_endpoint(value: str) -> str:
+    """Validate that a Web Push endpoint is a well-formed ``https://`` URL with a host."""
+    cleaned = value.strip()
+    if not cleaned or any(ch.isspace() or ord(ch) < 32 for ch in cleaned):
+        raise ValueError("Push endpoint must be a valid https URL")
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() != "https" or not parsed.netloc or not parsed.hostname:
+        raise ValueError("Push endpoint must be an https URL with a valid host")
+    return cleaned
+
+
+HttpsEndpointStr = Annotated[
+    str,
+    Field(min_length=1, max_length=2048),
+    AfterValidator(validate_https_endpoint),
+]
+
+
+class AlertCreateRequest(BaseModel):
+    """Request body for ``POST /api/v1/alerts``."""
+
+    symbol: str
+    direction: AlertDirection
+    target_price: float = Field(gt=0)
+
+
+class AlertUpdateRequest(BaseModel):
+    """Request body for ``PATCH /api/v1/alerts/{id}`` (cancel or re-arm)."""
+
+    status: Literal["active", "cancelled"]
+
+
+class AlertItem(BaseModel):
+    """Price alert record returned by ``/api/v1/alerts`` endpoints."""
+
+    id: int
+    symbol: str
+    direction: AlertDirection
+    target_price: float
+    status: AlertStatus
+    created_at: OptionalDatetime = None
+    triggered_at: OptionalDatetime = None
+    triggered_price: OptionalFloat = None
+
+
+class AlertsListResponse(BaseModel):
+    """Response payload for ``GET /api/v1/alerts``."""
+
+    count: int
+    active_count: int
+    limit: int
+    items: list[AlertItem]
+
+
+class PushSubscriptionKeys(BaseModel):
+    """Client encryption keys from ``PushSubscription.toJSON().keys``."""
+
+    p256dh: str = Field(min_length=1, max_length=512)
+    auth: str = Field(min_length=1, max_length=512)
+
+
+class PushSubscribeRequest(BaseModel):
+    """Request body for ``POST /api/v1/push/subscribe``."""
+
+    endpoint: HttpsEndpointStr
+    keys: PushSubscriptionKeys
+
+
+class PushDeleteRequest(BaseModel):
+    """Request body for ``DELETE /api/v1/push/subscribe``."""
+
+    endpoint: HttpsEndpointStr
+
+
+class PushSubscriptionItem(BaseModel):
+    """Public metadata for a stored push subscription (never returns keys)."""
+
+    id: int
+    endpoint: str
+    user_agent: str | None = None
+    created_at: OptionalDatetime = None
+    last_success_at: OptionalDatetime = None
+
+
+class PushPublicKeyResponse(BaseModel):
+    """Response payload for ``GET /api/v1/push/public-key``."""
+
+    public_key: str
+
+
+class PushTestResponse(BaseModel):
+    """Summary returned by ``POST /api/v1/push/test``."""
+
+    sent: int
+    failed: int
+    removed: int

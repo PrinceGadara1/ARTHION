@@ -7,3 +7,7 @@ httpx  # required by starlette/fastapi TestClient
 PyJWT
 bcrypt
 websockets
+
+# Price Alerts & Web Push (B8)
+pywebpush
+py-vapid

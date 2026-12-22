@@ -354,6 +354,26 @@ def cmd_set_tier():
         print("no such user")
 
 
+def cmd_gen_vapid():
+    """Generate a new VAPID P-256 key pair for Web Push and print .env instructions."""
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    from py_vapid import Vapid
+    from py_vapid.utils import b64urlencode
+
+    vapid = Vapid()
+    vapid.generate_keys()
+    public_key = b64urlencode(
+        vapid.public_key.public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+    )
+    private_key = b64urlencode(
+        vapid.private_key.private_numbers().private_value.to_bytes(32, "big")
+    )
+    print("Paste the following lines into your .env file (keep VAPID_PRIVATE_KEY secret):")
+    print(f"VAPID_PUBLIC_KEY={public_key}")
+    print(f"VAPID_PRIVATE_KEY={private_key}")
+    print("VAPID_SUBJECT=mailto:you@example.com")
+
+
 def cmd_stream_prices():
     """Step 3.2: poll live prices and publish them to Redis pub/sub channels."""
     import argparse
@@ -389,6 +409,40 @@ def cmd_stream_prices():
     )
 
 
+def cmd_check_alerts():
+    """B9: periodically evaluate active price alerts and send Web Push notifications."""
+    import argparse
+
+    from src.alerts.worker import run as run_alert_worker
+
+    parser = argparse.ArgumentParser(prog="python main.py check-alerts")
+    parser.add_argument("--once", action="store_true", help="Evaluate alerts once and exit")
+    parser.add_argument(
+        "--interval",
+        type=float,
+        default=60.0,
+        help="Evaluation interval in seconds (default: 60)",
+    )
+    parser.add_argument(
+        "--always",
+        action="store_true",
+        help="Ignore NSE market-hours guard (for demos)",
+    )
+    args = parser.parse_args(sys.argv[2:])
+
+    logger.info(
+        "########## check-alerts (once=%s interval=%s always=%s) ##########",
+        args.once,
+        args.interval,
+        args.always,
+    )
+    run_alert_worker(
+        interval_s=args.interval,
+        market_hours_only=not args.always,
+        once=args.once,
+    )
+
+
 _COMMANDS = {
     "load-db":           cmd_load_db,
     "init-db":           cmd_init_db,
@@ -407,6 +461,8 @@ _COMMANDS = {
     "predict-nifty":     cmd_predict_nifty,
     "nifty-narrative":   cmd_nifty_narrative,
     "set-tier":          cmd_set_tier,
+    "gen-vapid":         cmd_gen_vapid,
+    "check-alerts":      cmd_check_alerts,
     "stream-prices":     cmd_stream_prices,
 }
 

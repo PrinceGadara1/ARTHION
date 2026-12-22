@@ -19,6 +19,7 @@ from sqlalchemy import (
     Column,
     Date,
     DateTime,
+    ForeignKey,
     Integer,
     MetaData,
     Numeric,
@@ -201,6 +202,57 @@ class DataStore:
             Column("tier", String, nullable=False),
             Column("is_active", Boolean, nullable=False),
             Column("created_at", DateTime(timezone=True), nullable=False),
+        )
+
+        self._watchlist_items_table = Table(
+            "watchlist_items",
+            self._metadata,
+            Column(
+                "user_id",
+                BigInteger,
+                ForeignKey("users.id", ondelete="CASCADE"),
+                primary_key=True,
+            ),
+            Column("symbol", String, primary_key=True),
+            Column("added_at", DateTime(timezone=True), nullable=False),
+        )
+
+        self._price_alerts_table = Table(
+            "price_alerts",
+            self._metadata,
+            Column("id", BigInteger, primary_key=True, autoincrement=True),
+            Column(
+                "user_id",
+                BigInteger,
+                ForeignKey("users.id", ondelete="CASCADE"),
+                nullable=False,
+            ),
+            Column("symbol", String, nullable=False),
+            Column("direction", String, nullable=False),
+            Column("target_price", Numeric, nullable=False),
+            Column("status", String, nullable=False),
+            Column("attempts", Integer, nullable=False),
+            Column("created_at", DateTime(timezone=True), nullable=False),
+            Column("triggered_at", DateTime(timezone=True)),
+            Column("triggered_price", Numeric),
+        )
+
+        self._push_subscriptions_table = Table(
+            "push_subscriptions",
+            self._metadata,
+            Column("id", BigInteger, primary_key=True, autoincrement=True),
+            Column(
+                "user_id",
+                BigInteger,
+                ForeignKey("users.id", ondelete="CASCADE"),
+                nullable=False,
+            ),
+            Column("endpoint", String, nullable=False, unique=True),
+            Column("p256dh", String, nullable=False),
+            Column("auth", String, nullable=False),
+            Column("user_agent", String),
+            Column("created_at", DateTime(timezone=True), nullable=False),
+            Column("last_success_at", DateTime(timezone=True)),
         )
 
     def close(self) -> None:
@@ -1881,6 +1933,393 @@ class DataStore:
             updated,
         )
         return updated
+
+    # -------------------------------------------------------------------------
+    # Watchlist Methods
+    # -------------------------------------------------------------------------
+
+    @staticmethod
+    def _normalize_watchlist_symbol(symbol: str) -> str:
+        return str(symbol).strip().upper().removesuffix(".NS")
+
+    def get_watchlist(self, user_id: int) -> list[dict[str, Any]]:
+        """Fetch all watchlist rows for ``user_id`` ordered by added time then symbol."""
+        stmt = text(
+            """
+            SELECT symbol, added_at
+            FROM watchlist_items
+            WHERE user_id = :user_id
+            ORDER BY added_at ASC, symbol ASC
+            """
+        )
+        with self._engine.connect() as conn:
+            rows = conn.execute(stmt, {"user_id": int(user_id)}).mappings().all()
+        return [{"symbol": row["symbol"], "added_at": row["added_at"]} for row in rows]
+
+    def add_watchlist_item(self, user_id: int, symbol: str) -> bool:
+        """
+        Idempotently insert ``(user_id, symbol)`` into ``watchlist_items``.
+        Returns True if newly inserted, False if it already existed.
+        """
+        clean_symbol = self._normalize_watchlist_symbol(symbol)
+        if not clean_symbol:
+            raise ValueError("symbol must not be empty")
+
+        stmt = (
+            pg_insert(self._watchlist_items_table)
+            .values(user_id=int(user_id), symbol=clean_symbol)
+            .on_conflict_do_nothing(index_elements=["user_id", "symbol"])
+            .returning(self._watchlist_items_table.c.symbol)
+        )
+        with self._engine.begin() as conn:
+            row = conn.execute(stmt).first()
+
+        created = row is not None
+        logger.debug(
+            "add_watchlist_item: user_id=%s symbol=%s created=%s",
+            user_id,
+            clean_symbol,
+            created,
+        )
+        return created
+
+    def remove_watchlist_item(self, user_id: int, symbol: str) -> bool:
+        """
+        Delete ``(user_id, symbol)`` from ``watchlist_items``.
+        Returns True if a row was deleted, False if absent.
+        """
+        clean_symbol = self._normalize_watchlist_symbol(symbol)
+        if not clean_symbol:
+            return False
+
+        stmt = text(
+            """
+            DELETE FROM watchlist_items
+            WHERE user_id = :user_id AND symbol = :symbol
+            """
+        )
+        with self._engine.begin() as conn:
+            res = conn.execute(
+                stmt,
+                {"user_id": int(user_id), "symbol": clean_symbol},
+            )
+        removed = res.rowcount > 0
+        logger.debug(
+            "remove_watchlist_item: user_id=%s symbol=%s removed=%s",
+            user_id,
+            clean_symbol,
+            removed,
+        )
+        return removed
+
+    # -------------------------------------------------------------------------
+    # Price Alert Methods
+    # -------------------------------------------------------------------------
+
+    def list_alerts(self, user_id: int) -> list[dict[str, Any]]:
+        """List all price alerts owned by ``user_id``, newest first."""
+        stmt = text(
+            """
+            SELECT id, user_id, symbol, direction, target_price, status, attempts,
+                   created_at, triggered_at, triggered_price
+            FROM price_alerts
+            WHERE user_id = :user_id
+            ORDER BY created_at DESC, id DESC
+            """
+        )
+        with self._engine.connect() as conn:
+            rows = conn.execute(stmt, {"user_id": int(user_id)}).mappings().all()
+        return [dict(row) for row in rows]
+
+    def list_active_alerts(self) -> list[dict[str, Any]]:
+        """List all currently active price alerts across users, grouped by symbol order."""
+        stmt = text(
+            """
+            SELECT id, user_id, symbol, direction, target_price, status, attempts,
+                   created_at, triggered_at, triggered_price
+            FROM price_alerts
+            WHERE status = 'active'
+            ORDER BY symbol ASC, id ASC
+            """
+        )
+        with self._engine.connect() as conn:
+            rows = conn.execute(stmt).mappings().all()
+        return [dict(row) for row in rows]
+
+    def claim_alert(
+        self,
+        alert_id: int,
+        triggered_price: float,
+        triggered_at: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        """
+        Atomically claim an active alert (compare-and-set on ``status = 'active'``).
+        Returns the claimed row if this caller won the race, else ``None``.
+        """
+        stmt = text(
+            """
+            UPDATE price_alerts
+            SET status = 'triggered',
+                triggered_at = COALESCE(:triggered_at, now()),
+                triggered_price = :triggered_price,
+                attempts = attempts + 1
+            WHERE id = :alert_id AND status = 'active'
+            RETURNING id, user_id, symbol, direction, target_price, status, attempts,
+                      created_at, triggered_at, triggered_price
+            """
+        )
+        with self._engine.begin() as conn:
+            row = conn.execute(
+                stmt,
+                {
+                    "alert_id": int(alert_id),
+                    "triggered_price": float(triggered_price),
+                    "triggered_at": triggered_at,
+                },
+            ).mappings().first()
+        return dict(row) if row is not None else None
+
+    def requeue_alert(self, alert_id: int, *, max_attempts: int = 3) -> bool:
+        """
+        Reset a triggered alert back to ``'active'`` if ``attempts < max_attempts``.
+        Returns True if the alert was re-queued for retry.
+        """
+        stmt = text(
+            """
+            UPDATE price_alerts
+            SET status = 'active',
+                triggered_at = NULL,
+                triggered_price = NULL
+            WHERE id = :alert_id AND status = 'triggered' AND attempts < :max_attempts
+            """
+        )
+        with self._engine.begin() as conn:
+            res = conn.execute(
+                stmt,
+                {"alert_id": int(alert_id), "max_attempts": int(max_attempts)},
+            )
+        return res.rowcount > 0
+
+    def get_alert_by_id(self, user_id: int, alert_id: int) -> dict[str, Any] | None:
+        """Fetch a single price alert owned by ``user_id``, or None."""
+        stmt = text(
+            """
+            SELECT id, user_id, symbol, direction, target_price, status, attempts,
+                   created_at, triggered_at, triggered_price
+            FROM price_alerts
+            WHERE id = :alert_id AND user_id = :user_id
+            """
+        )
+        with self._engine.connect() as conn:
+            row = conn.execute(
+                stmt,
+                {"alert_id": int(alert_id), "user_id": int(user_id)},
+            ).mappings().first()
+        return dict(row) if row is not None else None
+
+    def count_active_alerts(self, user_id: int) -> int:
+        """Count active price alerts owned by ``user_id``."""
+        stmt = text(
+            """
+            SELECT COUNT(*)
+            FROM price_alerts
+            WHERE user_id = :user_id AND status = 'active'
+            """
+        )
+        with self._engine.connect() as conn:
+            return int(conn.execute(stmt, {"user_id": int(user_id)}).scalar_one())
+
+    def create_alert(
+        self,
+        user_id: int,
+        symbol: str,
+        direction: str,
+        target_price: float,
+    ) -> dict[str, Any]:
+        """Insert a new active price alert for ``user_id`` and return the created row."""
+        clean_symbol = self._normalize_watchlist_symbol(symbol)
+        clean_dir = str(direction).strip().lower()
+        if clean_dir not in ("above", "below"):
+            raise ValueError(f"Invalid direction {direction!r}; expected 'above' or 'below'")
+        if not clean_symbol:
+            raise ValueError("symbol must not be empty")
+        if not math.isfinite(target_price) or target_price <= 0:
+            raise ValueError("target_price must be a finite positive number")
+
+        stmt = text(
+            """
+            INSERT INTO price_alerts (user_id, symbol, direction, target_price, status)
+            VALUES (:user_id, :symbol, :direction, :target_price, 'active')
+            RETURNING id, user_id, symbol, direction, target_price, status, attempts,
+                      created_at, triggered_at, triggered_price
+            """
+        )
+        with self._engine.begin() as conn:
+            row = conn.execute(
+                stmt,
+                {
+                    "user_id": int(user_id),
+                    "symbol": clean_symbol,
+                    "direction": clean_dir,
+                    "target_price": float(target_price),
+                },
+            ).mappings().one()
+        alert = dict(row)
+        logger.info(
+            "create_alert: id=%s user_id=%s symbol=%s direction=%s",
+            alert["id"],
+            user_id,
+            clean_symbol,
+            clean_dir,
+        )
+        return alert
+
+    def update_alert_status(
+        self,
+        user_id: int,
+        alert_id: int,
+        status: str,
+    ) -> dict[str, Any] | None:
+        """
+        Cancel or re-arm an alert owned by ``user_id``.
+        Re-arming (``status='active'``) clears ``triggered_at`` and ``triggered_price``.
+        Returns the updated row, or None if not found / not owned by ``user_id``.
+        """
+        clean_status = str(status).strip().lower()
+        if clean_status not in ("active", "cancelled"):
+            raise ValueError(f"Invalid alert status {status!r}; expected 'active' or 'cancelled'")
+
+        if clean_status == "active":
+            stmt = text(
+                """
+                UPDATE price_alerts
+                SET status = 'active',
+                    triggered_at = NULL,
+                    triggered_price = NULL
+                WHERE id = :alert_id AND user_id = :user_id
+                RETURNING id, user_id, symbol, direction, target_price, status, attempts,
+                          created_at, triggered_at, triggered_price
+                """
+            )
+        else:
+            stmt = text(
+                """
+                UPDATE price_alerts
+                SET status = 'cancelled'
+                WHERE id = :alert_id AND user_id = :user_id
+                RETURNING id, user_id, symbol, direction, target_price, status, attempts,
+                          created_at, triggered_at, triggered_price
+                """
+            )
+        with self._engine.begin() as conn:
+            row = conn.execute(
+                stmt,
+                {"alert_id": int(alert_id), "user_id": int(user_id)},
+            ).mappings().first()
+        return dict(row) if row is not None else None
+
+    def delete_alert(self, user_id: int, alert_id: int) -> bool:
+        """Delete a price alert owned by ``user_id``. Returns True if deleted."""
+        stmt = text(
+            """
+            DELETE FROM price_alerts
+            WHERE id = :alert_id AND user_id = :user_id
+            """
+        )
+        with self._engine.begin() as conn:
+            res = conn.execute(
+                stmt,
+                {"alert_id": int(alert_id), "user_id": int(user_id)},
+            )
+        return res.rowcount > 0
+
+    # -------------------------------------------------------------------------
+    # Web Push Subscription Methods
+    # -------------------------------------------------------------------------
+
+    def list_push_subscriptions(self, user_id: int) -> list[dict[str, Any]]:
+        """List all push subscriptions owned by ``user_id``."""
+        stmt = text(
+            """
+            SELECT id, user_id, endpoint, p256dh, auth, user_agent,
+                   created_at, last_success_at
+            FROM push_subscriptions
+            WHERE user_id = :user_id
+            ORDER BY created_at ASC, id ASC
+            """
+        )
+        with self._engine.connect() as conn:
+            rows = conn.execute(stmt, {"user_id": int(user_id)}).mappings().all()
+        return [dict(row) for row in rows]
+
+    def upsert_push_subscription(
+        self,
+        user_id: int,
+        endpoint: str,
+        p256dh: str,
+        auth: str,
+        user_agent: str | None = None,
+    ) -> dict[str, Any]:
+        """
+        Upsert a push subscription keyed by ``endpoint``.
+        On conflict, transfers ownership to the new ``user_id`` (an endpoint
+        identifies one browser profile) and refreshes keys/user_agent/last_success_at.
+        """
+        stmt = text(
+            """
+            INSERT INTO push_subscriptions
+                (user_id, endpoint, p256dh, auth, user_agent, last_success_at)
+            VALUES
+                (:user_id, :endpoint, :p256dh, :auth, :user_agent, NULL)
+            ON CONFLICT (endpoint) DO UPDATE SET
+                user_id = EXCLUDED.user_id,
+                p256dh = EXCLUDED.p256dh,
+                auth = EXCLUDED.auth,
+                user_agent = EXCLUDED.user_agent,
+                last_success_at = EXCLUDED.last_success_at
+            RETURNING id, user_id, endpoint, p256dh, auth, user_agent,
+                      created_at, last_success_at
+            """
+        )
+        with self._engine.begin() as conn:
+            row = conn.execute(
+                stmt,
+                {
+                    "user_id": int(user_id),
+                    "endpoint": endpoint,
+                    "p256dh": p256dh,
+                    "auth": auth,
+                    "user_agent": user_agent,
+                },
+            ).mappings().one()
+        return dict(row)
+
+    def delete_push_subscription(self, user_id: int, endpoint: str) -> bool:
+        """Delete a push subscription matching both ``endpoint`` AND ``user_id``."""
+        stmt = text(
+            """
+            DELETE FROM push_subscriptions
+            WHERE endpoint = :endpoint AND user_id = :user_id
+            """
+        )
+        with self._engine.begin() as conn:
+            res = conn.execute(
+                stmt,
+                {"endpoint": endpoint, "user_id": int(user_id)},
+            )
+        return res.rowcount > 0
+
+    def mark_push_subscription_success(self, subscription_id: int) -> None:
+        """Record the timestamp of the latest successful push delivery."""
+        stmt = text(
+            """
+            UPDATE push_subscriptions
+            SET last_success_at = now()
+            WHERE id = :subscription_id
+            """
+        )
+        with self._engine.begin() as conn:
+            conn.execute(stmt, {"subscription_id": int(subscription_id)})
 
     def check_connection(self) -> dict[str, Any]:
         """

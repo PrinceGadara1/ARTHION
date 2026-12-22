@@ -643,3 +643,16 @@ def require_jwt_secret() -> str:
             f"JWT_SECRET must be set and at least {JWT_MIN_SECRET_LENGTH} characters long"
         )
     return JWT_SECRET
+
+
+# ---------------------------------------------------------------------------
+# Price Alerts & Web Push (B8)
+# ---------------------------------------------------------------------------
+# VAPID_PRIVATE_KEY is a secret: never log it and never return it from any endpoint.
+VAPID_PUBLIC_KEY = os.getenv("VAPID_PUBLIC_KEY", "").strip()
+VAPID_PRIVATE_KEY = os.getenv("VAPID_PRIVATE_KEY", "").strip()
+VAPID_SUBJECT = os.getenv("VAPID_SUBJECT", "mailto:you@example.com").strip()
+ALERT_LIMIT_FREE = int(os.getenv("ALERT_LIMIT_FREE", "3"))
+ALERT_LIMIT_PREMIUM = int(os.getenv("ALERT_LIMIT_PREMIUM", "25"))
+PUSH_MAX_SUBSCRIPTIONS_PER_USER = int(os.getenv("PUSH_MAX_SUBSCRIPTIONS_PER_USER", "5"))
+PUSH_TEST_RATE_LIMIT_PER_HOUR = int(os.getenv("PUSH_TEST_RATE_LIMIT_PER_HOUR", "3"))

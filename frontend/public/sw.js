@@ -1,8 +1,8 @@
 // Mirrors pure payload parsing and URL validation in src/lib/push/payload.ts.
 // Keep both files in sync if defaults or validation rules change.
 
-const DEFAULT_TITLE = "StockX alert";
-const DEFAULT_TAG = "stockx-alert";
+const DEFAULT_TITLE = "ARTHION alert";
+const DEFAULT_TAG = "arthion-alert";
 const DEFAULT_URL = "/";
 
 function safeNotificationUrl(url) {

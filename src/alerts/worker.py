@@ -204,7 +204,7 @@ def run(
         func=_job,
         trigger=IntervalTrigger(seconds=interval_s, timezone=tz),
         id="price_alert_worker",
-        name="StockX Price Alert Worker",
+        name="ARTHION Price Alert Worker",
         max_instances=1,
         coalesce=True,
     )

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # scripts/stack_health.sh
-# Health check script for the StockX data stack and Airflow orchestrator.
+# Health check script for the ARTHION data stack and Airflow orchestrator.
 # Exit code: 0 if all checks pass, 1 if any check fails.
 
 set -euo pipefail
@@ -32,7 +32,7 @@ report_status() {
   fi
 }
 
-echo "=== StockX Stack Health Check ==="
+echo "=== ARTHION Stack Health Check ==="
 
 # 1. Read service names from docker-compose.yml and check health
 COMPOSE_SERVICES=$(docker compose config --services 2>/dev/null || grep -E '^[[:space:]]{2}[a-zA-Z0-9_-]+:' docker-compose.yml | tr -d ' :' | grep -v 'x-')

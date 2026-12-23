@@ -2,7 +2,7 @@
 src/api/errors.py
 
 Uniform JSON error responses ``{"error": str, "code": int}`` and domain exceptions
-for the StockX FastAPI service.
+for the ARTHION FastAPI service.
 """
 
 from __future__ import annotations

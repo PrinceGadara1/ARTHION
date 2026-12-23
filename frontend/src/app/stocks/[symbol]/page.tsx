@@ -229,14 +229,14 @@ export async function generateMetadata({
   }
 
   const description = sector
-    ? `${symbol} (${sector}) candlestick price chart, moving averages, trading signal, fundamentals, and analysis on StockX.`
-    : `${symbol} candlestick price chart, moving averages, trading signal, fundamentals, and analysis on StockX.`;
+    ? `${symbol} (${sector}) candlestick price chart, moving averages, trading signal, fundamentals, and analysis on ARTHION.`
+    : `${symbol} candlestick price chart, moving averages, trading signal, fundamentals, and analysis on ARTHION.`;
 
   return {
     title: `${symbol} — Stock Analysis`,
     description,
     openGraph: {
-      title: `${symbol} | StockX`,
+      title: `${symbol} | ARTHION`,
       description,
       url: `/stocks/${encodeURIComponent(symbol)}`,
     },

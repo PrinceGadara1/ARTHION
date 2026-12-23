@@ -10,13 +10,13 @@ type MarketOverviewResponse = components["schemas"]["MarketOverviewResponse"];
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
-  title: { absolute: "Markets | StockX" },
+  title: { absolute: "ARTHION — Beyond Data. Into Intelligence." },
   description:
-    "NIFTY 50 market overview, benchmark indices, market breadth, sector heatmap, and top daily movers.",
+    "AI-powered equity research, quantitative analytics and predictive market intelligence. Live NIFTY 50 market overview, breadth, sectors, and movers.",
   openGraph: {
-    title: "Markets | StockX",
+    title: "ARTHION — Beyond Data. Into Intelligence.",
     description:
-      "NIFTY 50 market overview, benchmark indices, market breadth, sector heatmap, and top daily movers.",
+      "AI-powered equity research, quantitative analytics and predictive market intelligence.",
     url: "/",
   },
 };
@@ -26,10 +26,11 @@ const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000";
 const websiteJsonLd = {
   "@context": "https://schema.org",
   "@type": "WebSite",
-  name: "StockX",
+  name: "ARTHION",
+  alternateName: "ARTHION — Beyond Data. Into Intelligence.",
   url: siteUrl,
   description:
-    "NIFTY 50 market overview, benchmark indices, market breadth, sector heatmap, and top daily movers.",
+    "AI-powered equity research, quantitative analytics and predictive market intelligence.",
 };
 
 const IST_ISO_DATE = new Intl.DateTimeFormat("en-CA", {

@@ -715,7 +715,7 @@ if __name__ == "__main__":
     import numpy as np
 
     print("=" * 65)
-    print("StockX Data Quality Validator - Sample Run")
+    print("ARTHION Data Quality Validator - Sample Run")
     print("=" * 65)
 
     # Built-in bad sample: one NaN close, one high < low

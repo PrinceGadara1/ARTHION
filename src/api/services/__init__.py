@@ -1,5 +1,5 @@
 """
 src/api/services/__init__.py
 
-Business-logic service layer for StockX API routes.
+Business-logic service layer for ARTHION API routes.
 """

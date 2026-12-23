@@ -35,7 +35,7 @@ export function ThemeToggle() {
             onClick={() => setTheme(value)}
             aria-label={label}
             aria-pressed={isActive}
-            className={`rounded-full p-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-background ${
+            className={`rounded-full p-1 transition-colors sm:p-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-background ${
               isActive
                 ? "bg-accent/15 text-accent shadow-sm"
                 : "text-muted hover:text-foreground"

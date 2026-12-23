@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: "Settings",
-  description: "Manage your StockX account and notification preferences.",
+  description: "Manage your ARTHION account and notification preferences.",
 };
 
 export default async function SettingsPage() {

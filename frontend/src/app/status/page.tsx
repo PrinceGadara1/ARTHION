@@ -7,14 +7,15 @@ import {
   XCircle,
 } from "lucide-react";
 
+import { GlassCard } from "@/components/motion/GlassCard";
 import { ApiError, apiFetch } from "@/lib/api";
 import type { components } from "@/types/api";
 
 type HealthResponse = components["schemas"]["HealthResponse"];
 
 export const metadata: Metadata = {
-  title: "System Status | StockX",
-  description: "Live health check for FastAPI and backing data stores.",
+  title: "System Status",
+  description: "Live health check for ARTHION API and backing data stores.",
 };
 
 export const dynamic = "force-dynamic";
@@ -39,21 +40,33 @@ export default async function StatusPage() {
   }
 
   return (
-    <div className="mx-auto max-w-2xl">
-      <div className="mb-8 flex items-center gap-3">
-        <Database className="h-7 w-7 text-accent" aria-hidden="true" />
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">StockX API Health</h1>
-          <p className="text-sm text-muted">
-            Server-rendered smoke check via Next.js → FastAPI <code>GET /health</code>
-          </p>
+    <div className="mx-auto max-w-2xl space-y-6">
+      <header className="space-y-2">
+        <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-accent">
+          ARTHION · Infrastructure
+        </p>
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-border/80 bg-card/65 text-accent">
+            <Database className="h-5 w-5" aria-hidden="true" />
+          </div>
+          <div>
+            <h1 className="font-display text-3xl leading-tight tracking-tight text-foreground sm:text-4xl">
+              System <span className="italic text-accent">Health</span>
+            </h1>
+            <p className="text-sm text-muted">
+              Server-rendered status check via Next.js → FastAPI{" "}
+              <code className="rounded-md bg-foreground/[0.06] px-1.5 py-0.5 font-mono text-xs text-foreground/85">
+                GET /health
+              </code>
+            </p>
+          </div>
         </div>
-      </div>
+      </header>
 
       {error ? (
-        <section
+        <GlassCard
           role="alert"
-          className="rounded-xl border border-negative/40 bg-negative/10 p-6 shadow-sm"
+          className="border-negative/40 bg-negative/10 p-6"
         >
           <div className="flex items-start gap-3">
             <ServerCrash
@@ -71,14 +84,14 @@ export default async function StatusPage() {
               </p>
             </div>
           </div>
-        </section>
+        </GlassCard>
       ) : (
         <section className="space-y-4">
-          <div
-            className={`flex items-center justify-between rounded-xl border px-5 py-4 shadow-sm ${
+          <GlassCard
+            className={`flex items-center justify-between px-5 py-4 ${
               health?.status === "ok"
                 ? "border-positive/40 bg-positive/10"
-                : "border-amber-500/40 bg-amber-500/10"
+                : "border-accent/40 bg-accent/10"
             }`}
           >
             <div className="flex items-center gap-2.5">
@@ -86,24 +99,24 @@ export default async function StatusPage() {
                 <CheckCircle2 className="h-5 w-5 text-positive" aria-hidden="true" />
               ) : (
                 <AlertTriangle
-                  className="h-5 w-5 text-amber-600 dark:text-amber-400"
+                  className="h-5 w-5 text-accent"
                   aria-hidden="true"
                 />
               )}
               <span className="font-medium">Overall API Status</span>
             </div>
             <span
-              className={`rounded-full px-3 py-0.5 text-xs font-semibold uppercase tracking-wide ${
+              className={`rounded-full px-3 py-0.5 font-mono text-xs font-semibold uppercase tracking-wide ${
                 health?.status === "ok"
                   ? "bg-positive text-white dark:text-slate-950"
-                  : "bg-amber-600 text-white"
+                  : "bg-accent text-accent-foreground"
               }`}
             >
               {health?.status ?? "unknown"}
             </span>
-          </div>
+          </GlassCard>
 
-          <div className="divide-y divide-border rounded-xl border border-border bg-card shadow-sm">
+          <GlassCard className="divide-y divide-border/70 overflow-hidden">
             {SERVICE_KEYS.map(({ key, label }) => {
               const svc = health?.services[key];
               const isUp = svc?.status === "up";
@@ -118,8 +131,8 @@ export default async function StatusPage() {
                   className="flex items-start justify-between gap-4 px-5 py-4"
                 >
                   <div className="min-w-0">
-                    <p className="font-medium">{label}</p>
-                    <p className="text-xs text-muted">{key}</p>
+                    <p className="font-medium text-foreground">{label}</p>
+                    <p className="font-mono text-xs text-muted">{key}</p>
                     {!isUp && errorDetail && (
                       <p className="mt-1 break-words text-xs text-negative">
                         {errorDetail}
@@ -127,7 +140,7 @@ export default async function StatusPage() {
                     )}
                   </div>
                   <span
-                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${
+                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 font-mono text-xs font-medium ${
                       isUp
                         ? "bg-positive/15 text-positive"
                         : "bg-negative/15 text-negative"
@@ -143,7 +156,7 @@ export default async function StatusPage() {
                 </div>
               );
             })}
-          </div>
+          </GlassCard>
         </section>
       )}
     </div>

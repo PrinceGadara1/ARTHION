@@ -283,7 +283,7 @@ export function NotificationsPanel({ vapidPublicKey }: NotificationsPanelProps) 
           <div className="space-y-3">
             <p className="text-sm text-muted">
               {status === "default" && permission === "granted"
-                ? "Permission is granted, but this browser is not currently subscribed to StockX alerts."
+                ? "Permission is granted, but this browser is not currently subscribed to ARTHION alerts."
                 : "Enable browser alerts to get notified when your price alerts trigger, even while this tab is in the background."}
             </p>
             <div className="flex flex-wrap items-center gap-3">

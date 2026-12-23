@@ -1,7 +1,7 @@
 """
 src/api/schemas.py
 
-Shared Pydantic models and custom validated types for StockX API endpoints.
+Shared Pydantic models and custom validated types for ARTHION API endpoints.
 """
 
 from __future__ import annotations

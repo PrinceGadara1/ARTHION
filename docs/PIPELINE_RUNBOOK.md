@@ -1,4 +1,4 @@
-# Pipeline Runbook — StockX End-of-Day Pipeline
+# Pipeline Runbook — ARTHION End-of-Day Pipeline
 
 This runbook covers operational procedures for managing the `nse_daily_pipeline` DAG and its supporting Docker stack.
 

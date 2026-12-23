@@ -5,8 +5,8 @@ export interface PushPayload {
   url: string;
 }
 
-export const DEFAULT_PUSH_TITLE = "StockX alert";
-export const DEFAULT_PUSH_TAG = "stockx-alert";
+export const DEFAULT_PUSH_TITLE = "ARTHION alert";
+export const DEFAULT_PUSH_TAG = "arthion-alert";
 export const DEFAULT_PUSH_URL = "/";
 
 /**

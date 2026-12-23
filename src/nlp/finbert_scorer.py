@@ -82,7 +82,7 @@ def probs_to_result(
     model_name: str = FINBERT_MODEL,
 ) -> dict[str, Any]:
     """
-    Convert a 1D probability vector into the StockX FinBERT result dict using id2label.
+    Convert a 1D probability vector into the ARTHION FinBERT result dict using id2label.
     """
     # Never hardcode label indices: different FinBERT checkpoints assign different
     # indices to positive/negative/neutral (e.g. ProsusAI/finbert vs finbert-tone).

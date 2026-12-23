@@ -1,4 +1,4 @@
-# Step 4.2 — StockX Next.js Frontend (Stock Detail, Screener, NIFTY & Macro)
+# Step 4.2 — ARTHION Next.js Frontend (Stock Detail, Screener, NIFTY & Macro)
 
 Step 4.2 completes the core analytical pages of the Next.js 16 (React 19, Turbopack, Ink & Saffron) frontend on top of the Step 4.1 auth/shell/Markets foundation and FastAPI B1–B6 endpoints.
 

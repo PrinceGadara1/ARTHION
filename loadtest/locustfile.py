@@ -1,7 +1,7 @@
 """
 loadtest/locustfile.py
 
-Locust load test for StockX WebSocket streaming (/ws/prices) and REST API
+Locust load test for ARTHION WebSocket streaming (/ws/prices) and REST API
 (Step 3.2 - S7). Each virtual user registers/logs in once from a bounded pool,
 opens a WebSocket connection, subscribes to 3 random NIFTY 50 symbols, answers
 server pings, records tick latency (receive time minus tick ``ts``), and sends
@@ -94,7 +94,7 @@ def _fire_ws_event(
     )
 
 
-class StockXStreamUser(HttpUser):
+class ArthionStreamUser(HttpUser):
     """Virtual user holding a live ``/ws/prices`` stream plus light REST traffic."""
 
     wait_time = between(10, 20)

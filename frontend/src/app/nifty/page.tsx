@@ -12,7 +12,7 @@ type NiftyMacroResponse = components["schemas"]["NiftyMacroResponse"];
 type ScreenerUniverseResponse = components["schemas"]["ScreenerUniverseResponse"];
 
 export const metadata: Metadata = {
-  title: "NIFTY Prediction & Macro | StockX",
+  title: "NIFTY Prediction & Macro",
   description:
     "Next-day NIFTY 50 direction probability, ensemble spread, SHAP drivers, global macro factor sparklines, FII/DII flows, and market-cap treemap.",
 };

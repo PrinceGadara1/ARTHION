@@ -5,6 +5,7 @@ import { ThemeProvider } from "next-themes";
 
 import { AmbientBackgroundLoader } from "@/components/motion/AmbientBackgroundLoader";
 import { Providers } from "@/components/providers";
+import { Footer } from "@/components/shell/Footer";
 import { Sidebar } from "@/components/shell/Sidebar";
 import { Topbar } from "@/components/shell/Topbar";
 
@@ -47,25 +48,25 @@ export const viewport: Viewport = {
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
   title: {
-    default: "StockX — NSE/BSE AI Stock Analysis",
-    template: "%s | StockX",
+    default: "ARTHION — Beyond Data. Into Intelligence.",
+    template: "%s | ARTHION",
   },
   description:
-    "NSE/BSE NIFTY 50 market overview, pre-computed trading signals, risk ratings, and AI-assisted stock analysis.",
+    "AI-powered equity research, quantitative analytics and predictive market intelligence.",
   openGraph: {
     type: "website",
     locale: "en_IN",
-    siteName: "StockX",
-    title: "StockX — NSE/BSE AI Stock Analysis",
+    siteName: "ARTHION",
+    title: "ARTHION — Beyond Data. Into Intelligence.",
     description:
-      "NSE/BSE NIFTY 50 market overview, pre-computed trading signals, risk ratings, and AI-assisted stock analysis.",
+      "AI-powered equity research, quantitative analytics and predictive market intelligence.",
     url: "/",
   },
   twitter: {
     card: "summary",
-    title: "StockX — NSE/BSE AI Stock Analysis",
+    title: "ARTHION — Beyond Data. Into Intelligence.",
     description:
-      "NSE/BSE NIFTY 50 market overview, pre-computed trading signals, risk ratings, and AI-assisted stock analysis.",
+      "AI-powered equity research, quantitative analytics and predictive market intelligence.",
   },
 };
 
@@ -95,10 +96,11 @@ export default function RootLayout({
               <Sidebar />
               <main
                 id="content"
-                className="min-w-0 flex-1 px-4 py-6 pb-28 sm:px-6 md:py-8 md:pl-24 md:pr-8 md:pb-12"
+                className="min-w-0 flex-1 px-4 py-6 pb-12 sm:px-6 md:py-8 md:pl-24 md:pr-8 md:pb-14"
               >
                 {children}
               </main>
+              <Footer />
             </div>
           </Providers>
         </ThemeProvider>

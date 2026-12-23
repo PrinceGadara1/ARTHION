@@ -2,7 +2,7 @@
 src/alerts package.
 
 Provides notification delivery across Telegram, Email, and Console channels
-for the StockX data pipeline, adhering to the invariant that notifications
+for the ARTHION data pipeline, adhering to the invariant that notifications
 must never crash the calling workflow.
 """
 

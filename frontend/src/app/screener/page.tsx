@@ -14,7 +14,7 @@ type ScreenerUniverseResponse =
   components["schemas"]["ScreenerUniverseResponse"];
 
 export const metadata: Metadata = {
-  title: "Screener | StockX",
+  title: "Screener",
   description:
     "Filter and sort NIFTY 50 stocks by sector, signal, risk rating, market cap, P/E ratio, and sentiment trend with shareable URLs.",
 };

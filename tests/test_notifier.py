@@ -114,9 +114,9 @@ def test_email_success(monkeypatch):
     monkeypatch.setattr(settings, "ALERT_CHANNELS", ["email"])
     monkeypatch.setattr(settings, "SMTP_HOST", "smtp.gmail.com")
     monkeypatch.setattr(settings, "SMTP_PORT", 587)
-    monkeypatch.setattr(settings, "SMTP_USER", "analyst@stockx.local")
+    monkeypatch.setattr(settings, "SMTP_USER", "analyst@arthion.local")
     monkeypatch.setattr(settings, "SMTP_PASSWORD", "secret_app_password")
-    monkeypatch.setattr(settings, "SMTP_ALERT_TO", "oncall@stockx.local")
+    monkeypatch.setattr(settings, "SMTP_ALERT_TO", "oncall@arthion.local")
 
     with patch("smtplib.SMTP") as mock_smtp_cls:
         mock_server = MagicMock()
@@ -126,14 +126,14 @@ def test_email_success(monkeypatch):
 
         mock_smtp_cls.assert_called_once_with("smtp.gmail.com", 587, timeout=10)
         mock_server.starttls.assert_called_once()
-        mock_server.login.assert_called_once_with("analyst@stockx.local", "secret_app_password")
+        mock_server.login.assert_called_once_with("analyst@arthion.local", "secret_app_password")
         mock_server.send_message.assert_called_once()
 
         sent_msg = mock_server.send_message.call_args[0][0]
         assert isinstance(sent_msg, EmailMessage)
         assert sent_msg["Subject"] == "[INFO] Daily EOD Report"
-        assert sent_msg["To"] == "oncall@stockx.local"
-        assert sent_msg["From"] == "analyst@stockx.local"
+        assert sent_msg["To"] == "oncall@arthion.local"
+        assert sent_msg["From"] == "analyst@arthion.local"
         assert "Report generated successfully" in sent_msg.get_content()
 
 

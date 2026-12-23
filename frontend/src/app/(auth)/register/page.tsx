@@ -1,5 +1,12 @@
+import type { Metadata } from "next";
+
 import { AuthForm } from "@/components/AuthForm";
 import { safeNextPath } from "@/lib/safe-next";
+
+export const metadata: Metadata = {
+  title: "Create Account",
+  description: "Create an ARTHION account for quantitative analytics and predictive market intelligence.",
+};
 
 interface RegisterPageProps {
   searchParams: Promise<{ next?: string | string[] }>;

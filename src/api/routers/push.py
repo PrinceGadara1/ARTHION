@@ -166,7 +166,7 @@ def send_test_push(
     subscriptions = store.list_push_subscriptions(user["id"])
     payload_json = json.dumps(
         {
-            "title": "StockX Test Alert",
+            "title": "ARTHION Test Alert",
             "body": "Web Push notifications are working on this browser.",
             "url": "/portfolio",
         }

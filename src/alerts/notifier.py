@@ -215,7 +215,7 @@ if __name__ == "__main__":
     from src.quality.validators import ValidationResult
 
     print("=" * 65)
-    print("StockX Alert Notifier Demo")
+    print("ARTHION Alert Notifier Demo")
     print("=" * 65)
 
     sample_results = [

@@ -12,11 +12,12 @@ import re
 import secrets
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, field_validator
 
 from config import settings
 from src.api.deps import get_clock, get_redis_client, get_store, require_user
+from src.api.rate_limit import WINDOW_SECONDS, check_rate_limit, get_client_identifier
 from src.api.schemas import ERROR_RESPONSES
 from src.auth.passwords import MAX_PASSWORD_BYTES, hash_password, verify_password
 from src.auth.tokens import (
@@ -53,6 +54,42 @@ def _invalid_credentials() -> HTTPException:
         detail="Invalid credentials",
         headers=_BEARER_HEADERS,
     )
+
+
+def _enforce_auth_rate_limit(
+    *,
+    request: Request,
+    redis_client: Any,
+    clock: Callable[[], float],
+    action: str,
+    limit: int,
+) -> None:
+    """Enforce a stricter per-IP fixed-window limit on auth endpoints (fail-open on Redis error)."""
+    client_id = get_client_identifier(request)
+    try:
+        allowed, remaining, reset_at, retry_after = check_rate_limit(
+            redis_client,
+            namespace=f"rl:auth:{action}",
+            client_id=client_id,
+            limit=limit,
+            window_seconds=WINDOW_SECONDS,
+            now=float(clock()),
+        )
+    except Exception as exc:
+        logger.warning("Auth rate limiter Redis error for %s/%s (failing open): %s", action, client_id, exc)
+        return
+
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many {action} attempts. Please try again later.",
+            headers={
+                "Retry-After": str(retry_after),
+                "X-RateLimit-Limit": str(limit),
+                "X-RateLimit-Remaining": str(remaining),
+                "X-RateLimit-Reset": str(reset_at),
+            },
+        )
 
 
 def _normalize_and_validate_email(value: str) -> str:
@@ -137,10 +174,20 @@ class WsTicketResponse(BaseModel):
     responses=ERROR_RESPONSES,
 )
 def register(
+    request: Request,
     payload: RegisterRequest,
     store: DataStore = Depends(get_store),
+    redis_client: Any = Depends(get_redis_client),
+    clock: Callable[[], float] = Depends(get_clock),
 ) -> UserResponse:
     """Create a new ``free`` tier user with a bcrypt-hashed password."""
+    _enforce_auth_rate_limit(
+        request=request,
+        redis_client=redis_client,
+        clock=clock,
+        action="register",
+        limit=settings.AUTH_REGISTER_RATE_LIMIT_PER_MIN,
+    )
     password_hash = hash_password(payload.password)
     user = store.create_user(payload.email, password_hash)
     if user is None:
@@ -155,12 +202,20 @@ def register(
     responses=ERROR_RESPONSES,
 )
 def login(
+    request: Request,
     payload: LoginRequest,
     store: DataStore = Depends(get_store),
     redis_client: Any = Depends(get_redis_client),
     clock: Callable[[], float] = Depends(get_clock),
 ) -> TokenResponse:
     """Authenticate email/password without revealing whether the email exists."""
+    _enforce_auth_rate_limit(
+        request=request,
+        redis_client=redis_client,
+        clock=clock,
+        action="login",
+        limit=settings.AUTH_LOGIN_RATE_LIMIT_PER_MIN,
+    )
     user = store.get_user_by_email(payload.email)
     try:
         if user is None:

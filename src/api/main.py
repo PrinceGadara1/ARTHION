@@ -75,6 +75,7 @@ def _normalize_service_health(name: str, payload: Any) -> ServiceHealth:
 async def _lifespan(application: FastAPI) -> AsyncIterator[None]:
     """Validate required secrets, start/stop PriceHub, and dispose PostgreSQL pool."""
     settings.require_jwt_secret()
+    settings.require_production_secrets()
     hub: PriceHub = application.state.hub
     await hub.start()
     try:
@@ -99,11 +100,11 @@ def create_app(
     async_redis_factory: Callable[[], Any] | None = None,
     hub: PriceHub | None = None,
 ) -> FastAPI:
-    """Build and configure the StockX FastAPI application."""
+    """Build and configure the ARTHION FastAPI application."""
     application = FastAPI(
-        title="StockX API",
+        title="ARTHION API",
         version="0.1.0",
-        description="Pre-computed NSE NIFTY 50 signals, forecasts, and RAG/LLM analysis API.",
+        description="Beyond Data. Into Intelligence. AI-powered equity research, quantitative analytics and predictive market intelligence for NSE NIFTY 50.",
         openapi_tags=TAGS_METADATA,
         lifespan=_lifespan,
     )
@@ -162,7 +163,7 @@ def create_app(
     router.include_router(analysis_router)
     application.include_router(router)
     application.include_router(stream_router)
-    logger.info("Initialized StockX FastAPI app (prefix=%s)", API_PREFIX)
+    logger.info("Initialized ARTHION FastAPI app (prefix=%s)", API_PREFIX)
     return application
 
 

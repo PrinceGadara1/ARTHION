@@ -45,17 +45,17 @@ for directory in (RAW_DATA_DIR, PROCESSED_DATA_DIR, SUMMARY_DATA_DIR, SNAPSHOT_D
 NIFTY_50_TICKERS = [
     "ADANIENT.NS", "ADANIPORTS.NS", "APOLLOHOSP.NS", "ASIANPAINT.NS",
     "AXISBANK.NS", "BAJAJ-AUTO.NS", "BAJFINANCE.NS", "BAJAJFINSV.NS",
-    "BPCL.NS", "BHARTIARTL.NS", "BRITANNIA.NS", "CIPLA.NS",
-    "COALINDIA.NS", "DIVISLAB.NS", "DRREDDY.NS", "EICHERMOT.NS",
+    "BEL.NS", "BHARTIARTL.NS", "BSE.NS", "CIPLA.NS",
+    "COALINDIA.NS", "DRREDDY.NS", "EICHERMOT.NS", "ETERNAL.NS",
     "GRASIM.NS", "HCLTECH.NS", "HDFCBANK.NS", "HDFCLIFE.NS",
-    "HEROMOTOCO.NS", "HINDALCO.NS", "HINDUNILVR.NS", "ICICIBANK.NS",
-    "ITC.NS", "INDUSINDBK.NS", "INFY.NS", "JSWSTEEL.NS",
-    "KOTAKBANK.NS", "LTIM.NS", "LT.NS", "M&M.NS",
-    "MARUTI.NS", "NTPC.NS", "NESTLEIND.NS", "ONGC.NS",
+    "HINDALCO.NS", "HINDUNILVR.NS", "ICICIBANK.NS", "INDIGO.NS",
+    "INFY.NS", "ITC.NS", "JIOFIN.NS", "JSWSTEEL.NS",
+    "KOTAKBANK.NS", "LT.NS", "M&M.NS", "MARUTI.NS",
+    "MAXHEALTH.NS", "NESTLEIND.NS", "NTPC.NS", "ONGC.NS",
     "POWERGRID.NS", "RELIANCE.NS", "SBILIFE.NS", "SBIN.NS",
-    "SUNPHARMA.NS", "TCS.NS", "TATACONSUM.NS", "TMPV.NS",
-    "TATASTEEL.NS", "TECHM.NS", "TITAN.NS", "ULTRACEMCO.NS",
-    "UPL.NS", "WIPRO.NS",
+    "SHRIRAMFIN.NS", "SUNPHARMA.NS", "TATACONSUM.NS", "TATASTEEL.NS",
+    "TCS.NS", "TECHM.NS", "TITAN.NS", "TMPV.NS",
+    "TRENT.NS", "ULTRACEMCO.NS",
 ]
 
 # ---------------------------------------------------------------------------
@@ -129,11 +129,18 @@ COMPANY_NAME_TO_TICKER = {
     "asian paints": "ASIANPAINT",
     "maruti suzuki": "MARUTI", "maruti": "MARUTI",
     "sun pharma": "SUNPHARMA", "sun pharmaceutical": "SUNPHARMA",
-    "wipro": "WIPRO",
     "hcl technologies": "HCLTECH", "hcltech": "HCLTECH",
     "ultratech cement": "ULTRACEMCO",
     "titan company": "TITAN", "titan": "TITAN",
     "bajaj finance": "BAJFINANCE",
+    "bharat electronics": "BEL",
+    "bse ltd": "BSE", "bse limited": "BSE", "bse india": "BSE",
+    "eternal": "ETERNAL", "zomato": "ETERNAL",
+    "interglobe aviation": "INDIGO", "indigo": "INDIGO",
+    "jio financial services": "JIOFIN", "jio financial": "JIOFIN", "jiofin": "JIOFIN",
+    "max healthcare": "MAXHEALTH",
+    "shriram finance": "SHRIRAMFIN",
+    "trent": "TRENT",
     "tata motors passenger vehicles": "TMPV",
     "tmpv": "TMPV",
     "tata motors": "TMPV",  # post-Nov-2025 "Tata Motors" can also mean TMCV (CV demerger)
@@ -424,48 +431,48 @@ NIFTY_50_SECTORS: dict[str, str] = {
     "BAJAJ-AUTO": "Automobile",
     "BAJFINANCE": "Financial Services",
     "BAJAJFINSV": "Financial Services",
-    "BPCL":       "Energy",
+    "BEL":        "Capital Goods",
     "BHARTIARTL": "Telecom",
-    "BRITANNIA":  "FMCG",
+    "BSE":        "Financial Services",
     "CIPLA":      "Healthcare",
     "COALINDIA":  "Energy",
-    "DIVISLAB":   "Healthcare",
     "DRREDDY":    "Healthcare",
     "EICHERMOT":  "Automobile",
+    "ETERNAL":    "Consumer Services",
     "GRASIM":     "Materials",
     "HCLTECH":    "IT",
     "HDFCBANK":   "Financial Services",
     "HDFCLIFE":   "Financial Services",
-    "HEROMOTOCO": "Automobile",
     "HINDALCO":   "Metals & Mining",
     "HINDUNILVR": "FMCG",
     "ICICIBANK":  "Financial Services",
-    "ITC":        "FMCG",
-    "INDUSINDBK": "Financial Services",
+    "INDIGO":     "Services",
     "INFY":       "IT",
+    "ITC":        "FMCG",
+    "JIOFIN":     "Financial Services",
     "JSWSTEEL":   "Metals & Mining",
     "KOTAKBANK":  "Financial Services",
-    "LTIM":       "IT",
     "LT":         "Infrastructure",
     "M&M":        "Automobile",
     "MARUTI":     "Automobile",
-    "NTPC":       "Utilities",
+    "MAXHEALTH":  "Healthcare",
     "NESTLEIND":  "FMCG",
+    "NTPC":       "Utilities",
     "ONGC":       "Energy",
     "POWERGRID":  "Utilities",
     "RELIANCE":   "Energy",
     "SBILIFE":    "Financial Services",
     "SBIN":       "Financial Services",
+    "SHRIRAMFIN": "Financial Services",
     "SUNPHARMA":  "Healthcare",
-    "TCS":        "IT",
     "TATACONSUM": "FMCG",
-    "TMPV":       "Automobile",
     "TATASTEEL":  "Metals & Mining",
+    "TCS":        "IT",
     "TECHM":      "IT",
     "TITAN":      "Consumer Durables",
+    "TMPV":       "Automobile",
+    "TRENT":      "Consumer Services",
     "ULTRACEMCO": "Materials",
-    "UPL":        "Materials",
-    "WIPRO":      "IT",
 }
 
 # ---------------------------------------------------------------------------
@@ -580,18 +587,83 @@ GROUP_ALIASES: dict[str, list[str]] = {
 }
 
 # ---------------------------------------------------------------------------
+# Runtime Environment & Production Safety
+# ---------------------------------------------------------------------------
+ENVIRONMENT = os.getenv("ENVIRONMENT", "development").strip().lower()
+DOMAIN = os.getenv("DOMAIN", "").strip()
+INTERNAL_API_KEY = os.getenv("INTERNAL_API_KEY", "").strip()
+INTERNAL_API_KEY_MIN_LENGTH = 32
+
+
+def is_production() -> bool:
+    """Return True when running in production mode."""
+    return ENVIRONMENT in ("production", "prod")
+
+
+_WEAK_SECRET_VALUES: frozenset[str] = frozenset({
+    "changeme",
+    "change_me",
+    "default",
+    "password",
+    "secret",
+    "admin",
+    "airflow",
+    "stockx-airflow-jwt-secret",
+    "arthion-airflow-jwt-secret",
+})
+
+
+def _is_weak_secret(value: str) -> bool:
+    """Return True if a secret is empty, a known default, or a placeholder."""
+    cleaned = value.strip().lower()
+    if not cleaned:
+        return True
+    if cleaned in _WEAK_SECRET_VALUES:
+        return True
+    return "changeme" in cleaned or "change_me" in cleaned
+
+
+def _origins_from_domain(domain: str) -> list[str]:
+    """Derive allowed HTTP(S) origin(s) from Caddy's ``DOMAIN`` setting."""
+    cleaned = domain.strip().rstrip("/")
+    if not cleaned:
+        return []
+    if cleaned.startswith(":"):
+        port = cleaned[1:]
+        if port == "80":
+            return ["http://localhost", "http://127.0.0.1"]
+        return [f"http://localhost:{port}", f"http://127.0.0.1:{port}"]
+    if cleaned.startswith(("http://", "https://")):
+        return [cleaned]
+    return [f"https://{cleaned}"]
+
+
+# ---------------------------------------------------------------------------
 # Step 3.1 — FastAPI Serving Layer
 # ---------------------------------------------------------------------------
 API_PREFIX = os.getenv("API_PREFIX", "/api/v1")
 API_RATE_LIMIT_PER_MIN = int(os.getenv("API_RATE_LIMIT_PER_MIN", "100"))
+AUTH_LOGIN_RATE_LIMIT_PER_MIN = int(os.getenv("AUTH_LOGIN_RATE_LIMIT_PER_MIN", "10"))
+AUTH_REGISTER_RATE_LIMIT_PER_MIN = int(os.getenv("AUTH_REGISTER_RATE_LIMIT_PER_MIN", "5"))
 _DEFAULT_API_CORS_ORIGINS = (
     "http://localhost,http://localhost:3000,http://localhost:5173,http://localhost:8000"
 )
-API_CORS_ORIGINS: list[str] = [
-    origin.strip()
-    for origin in os.getenv("API_CORS_ORIGINS", _DEFAULT_API_CORS_ORIGINS).split(",")
-    if origin.strip()
-]
+_raw_api_cors_origins = os.getenv("API_CORS_ORIGINS", "").strip()
+_domain_origins = _origins_from_domain(DOMAIN)
+if _raw_api_cors_origins:
+    API_CORS_ORIGINS: list[str] = [
+        origin.strip()
+        for origin in _raw_api_cors_origins.split(",")
+        if origin.strip()
+    ]
+elif _domain_origins:
+    API_CORS_ORIGINS = list(_domain_origins)
+else:
+    API_CORS_ORIGINS = [
+        origin.strip()
+        for origin in _DEFAULT_API_CORS_ORIGINS.split(",")
+        if origin.strip()
+    ]
 API_STALE_DAYS = int(os.getenv("API_STALE_DAYS", "5"))
 MARKET_OVERVIEW_CACHE_TTL = int(os.getenv("MARKET_OVERVIEW_CACHE_TTL", "30"))
 INDEX_DAILY_CACHE_TTL = int(os.getenv("INDEX_DAILY_CACHE_TTL", "300"))
@@ -643,6 +715,47 @@ def require_jwt_secret() -> str:
             f"JWT_SECRET must be set and at least {JWT_MIN_SECRET_LENGTH} characters long"
         )
     return JWT_SECRET
+
+
+def require_production_secrets() -> None:
+    """
+    Fail fast in production if any critical secret is missing, default,
+    placeholder (``changeme`` / ``CHANGE_ME``), or too short.
+    No-op outside production. Never includes secret values in errors.
+    """
+    if not is_production():
+        return
+
+    invalid: list[str] = []
+
+    if _is_weak_secret(JWT_SECRET) or len(JWT_SECRET) < JWT_MIN_SECRET_LENGTH:
+        invalid.append(f"JWT_SECRET (min {JWT_MIN_SECRET_LENGTH} chars, non-default)")
+
+    if _is_weak_secret(INTERNAL_API_KEY) or len(INTERNAL_API_KEY) < INTERNAL_API_KEY_MIN_LENGTH:
+        invalid.append(f"INTERNAL_API_KEY (min {INTERNAL_API_KEY_MIN_LENGTH} chars, non-default)")
+
+    for name, value in (
+        ("POSTGRES_PASSWORD", POSTGRES_PASSWORD),
+        ("MONGO_PASSWORD", MONGO_PASSWORD),
+        ("REDIS_PASSWORD", REDIS_PASSWORD),
+    ):
+        if _is_weak_secret(value):
+            invalid.append(name)
+
+    for env_name in (
+        "AIRFLOW_DB_PASSWORD",
+        "AIRFLOW__API_AUTH__JWT_SECRET",
+        "_AIRFLOW_WWW_USER_PASSWORD",
+    ):
+        raw = os.getenv(env_name)
+        if raw is not None and _is_weak_secret(raw):
+            invalid.append(env_name)
+
+    if invalid:
+        raise ValueError(
+            "Refusing to start in production with missing, default, or placeholder secrets: "
+            + ", ".join(invalid)
+        )
 
 
 # ---------------------------------------------------------------------------

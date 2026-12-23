@@ -8,6 +8,8 @@ with a warning log if Redis is unreachable.
 
 from __future__ import annotations
 
+import ipaddress
+import secrets
 import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -29,6 +31,8 @@ logger = get_logger(__name__)
 WINDOW_SECONDS = 60
 DAILY_QUOTA_TTL_SECONDS = 48 * 3600
 IST = ZoneInfo("Asia/Kolkata")
+INTERNAL_API_KEY_HEADER = "X-Internal-API-Key"
+CLIENT_IP_HEADER = "X-Client-IP"
 
 TIER_LIMITS: dict[str, int] = {
     "free": API_RATE_LIMIT_PER_MIN,
@@ -36,8 +40,35 @@ TIER_LIMITS: dict[str, int] = {
 }
 
 
+def _extract_trusted_client_ip(request: Request) -> str | None:
+    """
+    Return the validated client IP from ``X-Client-IP`` only when the caller
+    presents a matching ``X-Internal-API-Key`` header (constant-time check).
+    """
+    expected_key = settings.INTERNAL_API_KEY
+    if not expected_key:
+        return None
+    provided_key = request.headers.get(INTERNAL_API_KEY_HEADER, "")
+    if not provided_key or not secrets.compare_digest(provided_key, expected_key):
+        return None
+    raw_ip = request.headers.get(CLIENT_IP_HEADER, "").strip()
+    if not raw_ip:
+        return None
+    candidate = raw_ip.split(",")[-1].strip()
+    try:
+        return str(ipaddress.ip_address(candidate))
+    except ValueError:
+        return None
+
+
 def get_client_identifier(request: Request) -> str:
-    """Identify anonymous callers by connection peer IP only (no forgeable headers)."""
+    """
+    Identify anonymous callers by trusted proxy ``X-Client-IP`` (only if
+    ``X-Internal-API-Key`` matches) or fall back to the direct connection peer IP.
+    """
+    trusted_ip = _extract_trusted_client_ip(request)
+    if trusted_ip is not None:
+        return trusted_ip
     if request.client and request.client.host:
         return request.client.host
     return "unknown"

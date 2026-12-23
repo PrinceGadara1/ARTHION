@@ -50,7 +50,7 @@ const SERVER_FULL_MIN_DELAY_MS = 10_000;
 const TICKET_ENDPOINT = "/api/auth/ws-ticket";
 
 /**
- * Pure lifecycle controller for StockX `/ws/prices` connections.
+ * Pure lifecycle controller for ARTHION `/ws/prices` connections.
  * Kept framework-agnostic so Vitest can verify ticket rotation, backoff,
  * ping/pong, close codes, and StrictMode cleanup with fake WebSockets/timers.
  */
@@ -318,6 +318,14 @@ export function createWsController(options: WsControllerOptions): WsController {
   };
 }
 
+function deriveWsUrlFromLocation(): string {
+  if (typeof window === "undefined") {
+    return "";
+  }
+  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${protocol}//${window.location.host}/ws/prices`;
+}
+
 /**
  * Custom WebSocket hook for `/ws/prices` using single-use ticket authentication,
  * ping/pong keepalive, exponential jittered backoff, and StrictMode-safe cleanup.
@@ -341,13 +349,14 @@ export function useWebSocket({
     symbolsRef.current = symbols;
   }, [symbols]);
 
-  const wsUrl = url ?? process.env.NEXT_PUBLIC_WS_URL ?? "";
+  const configuredWsUrl = (url ?? process.env.NEXT_PUBLIC_WS_URL ?? "").trim();
   const symbolsKey = symbols.join(",");
 
   useEffect(() => {
     if (!enabled) {
       return;
     }
+    const wsUrl = configuredWsUrl || deriveWsUrlFromLocation();
     const controller = createWsController({
       url: wsUrl,
       getSymbols: () => symbolsRef.current,
@@ -361,7 +370,7 @@ export function useWebSocket({
       controllerRef.current = null;
       controller.stop();
     };
-  }, [enabled, wsUrl]);
+  }, [enabled, configuredWsUrl]);
 
   useEffect(() => {
     if (enabled) {

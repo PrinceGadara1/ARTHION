@@ -148,7 +148,42 @@ def test_nan_and_calendar_features_excluded_and_footnote_appended() -> None:
 
     text = explain_text("BUY", drivers, shap_row=shap_row, x_row=x_row, predicted_class=2)
     assert "of the model's reasoning rests on calendar or missing-data effects)" in text
-    assert text.count("FII/DII or news-sentiment inputs were unavailable for this date.") == 1
+    assert text.count("FII/DII and news-sentiment inputs were unavailable for this date.") == 1
+
+
+def test_explain_text_identifies_exact_missing_input_group() -> None:
+    shap_row = np.full((len(SIGNAL_FEATURE_COLUMNS), 3), 0.01, dtype=float)
+    base_row = pd.Series({c: 0.1 for c in SIGNAL_FEATURE_COLUMNS})
+    drivers = top_drivers(shap_row, base_row, predicted_class=1, k=3)
+
+    # 1. Neither missing -> no footnote
+    t_none = explain_text("HOLD", drivers, shap_row=shap_row, x_row=base_row, predicted_class=1)
+    assert "unavailable" not in t_none
+
+    # 2. Sentiment only missing
+    x_sent = base_row.copy()
+    x_sent["sent_3d_mean"] = float("nan")
+    t_sent = explain_text("HOLD", drivers, shap_row=shap_row, x_row=x_sent, predicted_class=1)
+    assert "News-sentiment inputs were unavailable for this date." in t_sent
+    assert "FII/DII" not in t_sent
+
+    # 3. FII/DII only missing
+    x_flow = base_row.copy()
+    x_flow["fii_net_5d"] = float("nan")
+    t_flow = explain_text("HOLD", drivers, shap_row=shap_row, x_row=x_flow, predicted_class=1)
+    assert "FII/DII inputs were unavailable for this date." in t_flow
+    assert "news-sentiment" not in t_flow
+
+    # 4. Both missing
+    x_both = base_row.copy()
+    x_both["dii_net_5d"] = float("nan")
+    x_both["n_articles_3d"] = float("nan")
+    t_both = explain_text("HOLD", drivers, shap_row=shap_row, x_row=x_both, predicted_class=1)
+    assert "FII/DII and news-sentiment inputs were unavailable for this date." in t_both
+
+    # 5. Backwards-compatible fallback when caller passes inputs_unavailable=True without x_row
+    t_fb = explain_text("HOLD", drivers, inputs_unavailable=True)
+    assert "FII/DII or news-sentiment inputs were unavailable for this date." in t_fb
 
 
 def test_explanation_class_mismatch_raises() -> None:

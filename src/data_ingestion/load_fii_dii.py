@@ -22,6 +22,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+import requests
 
 from config import settings
 from src.database.data_store import DataStore
@@ -30,6 +31,20 @@ from src.utils.logger import get_logger
 logger = get_logger(__name__)
 
 _IST = ZoneInfo("Asia/Kolkata")
+NSE_FIIDII_URL = "https://www.nseindia.com/api/fiidiiTradeReact"
+TIGZIG_FIIDII_CSV_URL = (
+    "https://huggingface.co/datasets/amarharolikar/india-fpi-fii-dii-mutual-fund-flows"
+    "/resolve/main/india_nse_provisional_fii_dii_daily.csv"
+)
+_NSE_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Referer": "https://www.nseindia.com/reports/fii-dii",
+}
 _DATE_FORMATS = ("%Y-%m-%d", "%d-%b-%Y", "%d-%B-%Y", "%Y/%m/%d", "%d-%m-%Y", "%d/%m/%Y")
 _OUTPUT_COLS = [
     "trade_date",
@@ -314,6 +329,175 @@ def parse_fii_dii_csv(
     return df.sort_values("trade_date").reset_index(drop=True)[_OUTPUT_COLS]
 
 
+def parse_nse_fiidii_json(
+    payload: list[dict[str, Any]],
+    *,
+    source_name: str = "nse_fiidiiTradeReact",
+    as_of_date: date | None = None,
+) -> pd.DataFrame:
+    """
+    Parse JSON rows from NSE's ``/api/fiidiiTradeReact`` endpoint into canonical
+    wide columns matching ``fii_dii_flows``.
+    """
+    if not isinstance(payload, list) or not payload:
+        logger.warning("%s returned empty or non-list payload", source_name)
+        return pd.DataFrame(columns=_OUTPUT_COLS)
+
+    today_ist = as_of_date or datetime.now(_IST).date()
+    by_date: dict[date, dict[str, Any]] = {}
+    for entry in payload:
+        if not isinstance(entry, dict):
+            continue
+        td = _parse_date(entry.get("date"))
+        if td is None:
+            logger.warning("%s: skipping unparseable date %r", source_name, entry.get("date"))
+            continue
+        if td > today_ist:
+            logger.warning("Rejecting future trade_date %s (> %s) in %s", td, today_ist, source_name)
+            continue
+        side = _classify_category(entry.get("category"))
+        if side is None:
+            logger.warning("%s: skipping unrecognized category %r", source_name, entry.get("category"))
+            continue
+
+        rec = by_date.setdefault(
+            td,
+            {
+                "trade_date": td,
+                "fii_buy": float("nan"),
+                "fii_sell": float("nan"),
+                "fii_net": float("nan"),
+                "dii_buy": float("nan"),
+                "dii_sell": float("nan"),
+                "dii_net": float("nan"),
+                "source": source_name,
+            },
+        )
+        rec[f"{side}_buy"] = _parse_number(entry.get("buyValue"))
+        rec[f"{side}_sell"] = _parse_number(entry.get("sellValue"))
+        rec[f"{side}_net"] = _parse_number(entry.get("netValue"))
+
+    if not by_date:
+        return pd.DataFrame(columns=_OUTPUT_COLS)
+
+    df = pd.DataFrame(list(by_date.values()))
+    df = _apply_net_rules(df, source_name)
+    return df.sort_values("trade_date").reset_index(drop=True)[_OUTPUT_COLS]
+
+
+def fetch_tigzig_fii_dii_csv(
+    *,
+    as_of_date: date | None = None,
+    session: Any | None = None,
+    url: str = TIGZIG_FIIDII_CSV_URL,
+    timeout: float = 20.0,
+) -> pd.DataFrame:
+    """
+    Fetch the rolling daily NSE provisional FII/DII CSV mirror hosted on Hugging Face.
+    Useful both for catching up missed days and as a fallback when NSE blocks a request.
+    """
+    own_session = session is None
+    http = session if session is not None else requests.Session()
+    try:
+        resp = http.get(url, headers={"User-Agent": _NSE_HEADERS["User-Agent"]}, timeout=timeout)
+        if resp.status_code != 200:
+            raise RuntimeError(f"TigZig FII/DII CSV mirror returned HTTP {resp.status_code}")
+        text = resp.text
+    finally:
+        if own_session and hasattr(http, "close"):
+            http.close()
+
+    return parse_fii_dii_csv(
+        io.StringIO(text),
+        source_name="tigzig_nse_provisional_fii_dii_daily",
+        as_of_date=as_of_date,
+    )
+
+
+def fetch_nse_fii_dii_daily(
+    *,
+    ds: DataStore | None = None,
+    as_of_date: date | None = None,
+    session: Any | None = None,
+    url: str = NSE_FIIDII_URL,
+    mirror_url: str | None = TIGZIG_FIIDII_CSV_URL,
+    timeout: float = 15.0,
+) -> dict[str, Any]:
+    """
+    Fetch latest provisional cash-market FII/DII flows from NSE's public
+    ``/api/fiidiiTradeReact`` JSON endpoint (and optionally backfill/fall back
+    using the rolling TigZig Hugging Face CSV mirror), then idempotently upsert
+    into TimescaleDB.
+    """
+    frames: list[pd.DataFrame] = []
+    errors: list[str] = []
+    own_session = session is None
+    http = session if session is not None else requests.Session()
+    try:
+        # 1. Rolling mirror catches up any missed recent sessions.
+        if mirror_url:
+            try:
+                mirror_df = fetch_tigzig_fii_dii_csv(
+                    as_of_date=as_of_date,
+                    session=http,
+                    url=mirror_url,
+                    timeout=max(timeout, 20.0),
+                )
+                if not mirror_df.empty:
+                    frames.append(mirror_df)
+            except Exception as exc:
+                errors.append(f"mirror: {exc}")
+                logger.warning("fetch_nse_fii_dii_daily mirror failed: %s", exc)
+
+        # 2. NSE live API takes precedence for the latest session.
+        try:
+            resp = http.get(url, headers=_NSE_HEADERS, timeout=timeout)
+            if resp.status_code != 200:
+                raise RuntimeError(f"NSE FII/DII API returned HTTP {resp.status_code}")
+            nse_df = parse_nse_fiidii_json(resp.json(), as_of_date=as_of_date)
+            if not nse_df.empty:
+                frames.append(nse_df)
+        except Exception as exc:
+            errors.append(f"nse: {exc}")
+            logger.warning("fetch_nse_fii_dii_daily NSE endpoint failed: %s", exc)
+    finally:
+        if own_session and hasattr(http, "close"):
+            http.close()
+
+    if not frames:
+        raise RuntimeError("All FII/DII sources failed: " + "; ".join(errors))
+
+    combined = pd.concat(frames, ignore_index=True)
+    combined = (
+        combined.sort_values("trade_date")
+        .drop_duplicates(subset=["trade_date"], keep="last")
+        .reset_index(drop=True)
+    )
+
+    own_ds = ds is None
+    active_ds = DataStore() if own_ds else ds
+    try:
+        written = active_ds.upsert_fii_dii(combined)
+    finally:
+        if own_ds:
+            active_ds.close()
+
+    trade_dates = [d.isoformat() for d in combined["trade_date"]]
+    logger.info(
+        "fetch_nse_fii_dii_daily: upserted %d row(s) range=%s..%s errors=%s",
+        written,
+        trade_dates[0],
+        trade_dates[-1],
+        errors,
+    )
+    return {
+        "rows_upserted": written,
+        "trade_date_min": trade_dates[0],
+        "trade_date_max": trade_dates[-1],
+        "warnings": errors,
+    }
+
+
 def load_fii_dii(
     file_path: str | Path | None = None,
     *,
@@ -377,12 +561,20 @@ def _build_parser(prog: str | None = None) -> argparse.ArgumentParser:
         default=None,
         help="Optional single CSV file path (defaults to all *.csv in settings.FII_DII_DIR).",
     )
+    parser.add_argument(
+        "--fetch-latest",
+        action="store_true",
+        help="Fetch the latest provisional daily flows from NSE's /api/fiidiiTradeReact endpoint.",
+    )
     return parser
 
 
 def main(argv: list[str] | None = None, prog: str | None = None) -> int:
     args = _build_parser(prog=prog).parse_args(argv)
-    load_fii_dii(file_path=args.file)
+    if args.fetch_latest:
+        fetch_nse_fii_dii_daily()
+    else:
+        load_fii_dii(file_path=args.file)
     return 0
 
 

@@ -14,7 +14,12 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from src.data_ingestion.load_fii_dii import load_fii_dii, parse_fii_dii_csv
+from src.data_ingestion.load_fii_dii import (
+    fetch_nse_fii_dii_daily,
+    load_fii_dii,
+    parse_fii_dii_csv,
+    parse_nse_fiidii_json,
+)
 
 
 class _MemoryStore:
@@ -183,3 +188,78 @@ def test_parse_tigzig_scope_group_and_tenx_bare_net() -> None:
     assert df_x.loc[0, "fii_net"] == pytest.approx(-12944.00)
     assert df_x.loc[0, "dii_net"] == pytest.approx(10703.00)
     assert pd.isna(df_x.loc[0, "fii_buy"])
+
+
+def test_parse_nse_fiidii_json_and_daily_fetch() -> None:
+    payload = [
+        {"buyValue": "21493.93", "category": "DII", "date": "21-Dec-2026", "netValue": "7654.64", "sellValue": "13839.29"},
+        {"buyValue": "13769.35", "category": "FII/FPI", "date": "21-Dec-2026", "netValue": "-9429.67", "sellValue": "23199.02"},
+        {"buyValue": "100.00", "category": "FII/FPI", "date": "01-Jan-2031", "netValue": "10.00", "sellValue": "90.00"},
+    ]
+    df = parse_nse_fiidii_json(payload, as_of_date=date(2026, 12, 22))
+    assert len(df) == 1
+    assert df.loc[0, "trade_date"] == date(2026, 12, 21)
+    assert df.loc[0, "fii_net"] == pytest.approx(-9429.67)
+    assert df.loc[0, "dii_net"] == pytest.approx(7654.64)
+
+    class _FakeResp:
+        def __init__(self, status_code: int, *, json_data=None, text: str = "") -> None:
+            self.status_code = status_code
+            self._json = json_data
+            self.text = text
+
+        def json(self):
+            return self._json
+
+    class _FakeSession:
+        def __init__(self, responses: dict[str, _FakeResp]) -> None:
+            self._responses = responses
+
+        def get(self, url: str, headers=None, timeout=None):
+            return self._responses[url]
+
+        def close(self) -> None:
+            pass
+
+    mirror_csv = (
+        "date,scope,group,buy_inr_crore,sell_inr_crore,net_inr_crore\n"
+        "2026-12-18,All exchanges,DII,22763.41,22914.20,-150.79\n"
+        "2026-12-18,All exchanges,FII/FPI,34773.36,30647.19,4126.17\n"
+    )
+    sess = _FakeSession(
+        {
+            "https://mirror.example/fiidii.csv": _FakeResp(200, text=mirror_csv),
+            "https://nse.example/fiidii": _FakeResp(200, json_data=payload[:2]),
+        }
+    )
+    store = _MemoryStore()
+    res = fetch_nse_fii_dii_daily(
+        ds=store,
+        as_of_date=date(2026, 12, 22),
+        session=sess,
+        url="https://nse.example/fiidii",
+        mirror_url="https://mirror.example/fiidii.csv",
+    )
+    assert res["rows_upserted"] == 2
+    assert res["trade_date_min"] == "2026-12-18"
+    assert res["trade_date_max"] == "2026-12-21"
+    assert store.rows[date(2026, 12, 18)]["fii_net"] == pytest.approx(4126.17)
+    assert store.rows[date(2026, 12, 21)]["fii_net"] == pytest.approx(-9429.67)
+
+    # Mirror still heals when NSE endpoint returns HTTP 403
+    sess_403 = _FakeSession(
+        {
+            "https://mirror.example/fiidii.csv": _FakeResp(200, text=mirror_csv),
+            "https://nse.example/fiidii": _FakeResp(403, text="Forbidden"),
+        }
+    )
+    store2 = _MemoryStore()
+    res2 = fetch_nse_fii_dii_daily(
+        ds=store2,
+        as_of_date=date(2026, 12, 22),
+        session=sess_403,
+        url="https://nse.example/fiidii",
+        mirror_url="https://mirror.example/fiidii.csv",
+    )
+    assert res2["rows_upserted"] == 1
+    assert len(res2["warnings"]) == 1

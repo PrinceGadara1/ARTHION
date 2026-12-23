@@ -79,6 +79,25 @@ def nifty_premarket():
             raise RuntimeError(f"load_macro failed for ds={ds}: {summary['failed_series']}")
         return summary
 
+    @task(task_id="fetch_fii_dii", retries=1)
+    def run_fetch_fii_dii() -> dict:
+        """Fetch latest NSE provisional FII/DII flows before pre-market prediction; non-fatal."""
+        from datetime import date
+
+        ctx = get_current_context()
+        ds: str = ctx["ds"]
+        try:
+            from src.data_ingestion.load_fii_dii import fetch_nse_fii_dii_daily
+
+            return fetch_nse_fii_dii_daily(as_of_date=date.fromisoformat(ds))
+        except Exception as exc:
+            notify(
+                subject=f"[WARN] nifty_premarket / fetch_fii_dii -- {ds}",
+                body=f"fetch_fii_dii raised {type(exc).__name__}: {exc}",
+                level="warning",
+            )
+            return {"ds": ds, "status": "warn", "error": str(exc)}
+
     @task(task_id="refresh_index")
     def run_refresh_index() -> dict:
         from datetime import date, timedelta
@@ -96,7 +115,11 @@ def nifty_premarket():
         return refresh_index_csv(ds, required_date=prev_day.isoformat())
 
     @task(task_id="predict_nifty", trigger_rule=TriggerRule.NONE_FAILED)
-    def run_predict_nifty(_macro_summary: dict, _index_summary: dict) -> dict:
+    def run_predict_nifty(
+        _macro_summary: dict,
+        _index_summary: dict,
+        _fii_dii_summary: dict,
+    ) -> dict:
         from src.nifty.run_nifty import predict_nifty_for_ds
 
         ctx = get_current_context()
@@ -131,9 +154,10 @@ def nifty_premarket():
     gate = check_trading_day()
     macro_res = run_load_macro()
     index_res = run_refresh_index()
-    pred_res = run_predict_nifty(macro_res, index_res)
+    fii_dii_res = run_fetch_fii_dii()
+    pred_res = run_predict_nifty(macro_res, index_res, fii_dii_res)
     run_nifty_narrative(pred_res)
-    gate >> [macro_res, index_res]
+    gate >> [macro_res, index_res, fii_dii_res]
 
 
 nifty_premarket()

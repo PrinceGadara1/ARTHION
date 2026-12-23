@@ -24,6 +24,7 @@ Also exposes database and pipeline sub-commands:
     python main.py nifty-narrative   — generate plain-English narrative for --ds (Step 2.4)
     python main.py set-tier          — set a user's tier to free or premium (Step 3.2)
     python main.py stream-prices     — publish live prices to Redis pub/sub (Step 3.2)
+    python main.py data-status       — read-only freshness & gap report across all stores
 """
 
 import sys
@@ -443,6 +444,35 @@ def cmd_check_alerts():
     )
 
 
+def cmd_data_status():
+    """Read-only freshness, gap, and integrity audit across all data stores."""
+    import argparse
+    from datetime import date, datetime
+    from zoneinfo import ZoneInfo
+
+    from src.sync.status import collect_data_status, exit_code_for_status, format_report
+
+    parser = argparse.ArgumentParser(prog="python main.py data-status")
+    parser.add_argument(
+        "--as-of",
+        dest="as_of",
+        type=date.fromisoformat,
+        default=None,
+        help="Evaluate freshness as of YYYY-MM-DD (end of day)",
+    )
+    args = parser.parse_args(sys.argv[2:])
+
+    now_ist = datetime.now(ZoneInfo("Asia/Kolkata"))
+    ref_date, expected_date, rows = collect_data_status(
+        now_ist=now_ist,
+        as_of=args.as_of,
+    )
+    print(format_report(rows, reference_date=ref_date, expected_date=expected_date))
+    code = exit_code_for_status(rows)
+    if code != 0:
+        sys.exit(code)
+
+
 _COMMANDS = {
     "load-db":           cmd_load_db,
     "init-db":           cmd_init_db,
@@ -464,6 +494,7 @@ _COMMANDS = {
     "gen-vapid":         cmd_gen_vapid,
     "check-alerts":      cmd_check_alerts,
     "stream-prices":     cmd_stream_prices,
+    "data-status":       cmd_data_status,
 }
 
 

@@ -1,10 +1,15 @@
 # docker/airflow/Dockerfile
 #
-# Extends the pinned Apache Airflow 3.2.2 image with StockX Python dependencies
+# Extends the pinned Apache Airflow 3.2.2 image with ARTHION Python dependencies
 # so DAG tasks can import src/ and config/ directly inside LocalExecutor.
 # Installs CPU-only PyTorch wheels explicitly so no CUDA wheels are pulled.
 
 FROM apache/airflow:3.2.2
+
+USER root
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends libgomp1 && \
+    rm -rf /var/lib/apt/lists/*
 
 USER airflow
 

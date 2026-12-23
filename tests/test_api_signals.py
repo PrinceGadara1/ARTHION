@@ -171,9 +171,9 @@ def test_stock_signal_missing_returns_404_json(monkeypatch: pytest.MonkeyPatch) 
     client = _make_client(_FakeSignalsStore())
     hdr = _auth_header(monkeypatch)
 
-    resp = client.get(f"{API_PREFIX}/stocks/LTIM/signal", headers=hdr)
+    resp = client.get(f"{API_PREFIX}/stocks/JIOFIN/signal", headers=hdr)
     assert resp.status_code == 404
-    assert resp.json() == {"error": "No signal for LTIM", "code": 404}
+    assert resp.json() == {"error": "No signal for JIOFIN", "code": 404}
 
 
 def test_stock_signal_requires_auth() -> None:

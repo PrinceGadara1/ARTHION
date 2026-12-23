@@ -73,6 +73,10 @@ def _fetch_one(ticker_yf: str) -> dict[str, Any] | None:
         logger.error("fetch_fundamentals: yfinance error for %s — %s", ticker_yf, exc)
         return None
 
+    if not info:
+        logger.warning("fetch_fundamentals: empty info for %s (delisted or 404?) — skipping", ticker_yf)
+        return None
+
     symbol = _strip_suffix(ticker_yf)
     row: dict[str, Any] = {
         "symbol":     symbol,
@@ -93,6 +97,22 @@ def _fetch_one(ticker_yf: str) -> dict[str, Any] | None:
                 )
                 raw = None
         row[col_name] = raw
+
+    if all(row[col_name] is None for col_name in _FIELD_MAP.values()):
+        logger.warning(
+            "fetch_fundamentals: all fields missing for %s — skipping",
+            ticker_yf,
+        )
+        return None
+
+    mcap = row.get("market_cap")
+    if mcap is None or mcap <= 0:
+        logger.warning(
+            "fetch_fundamentals: missing/non-positive market_cap (%r) for %s — skipping",
+            mcap,
+            ticker_yf,
+        )
+        return None
 
     logger.info(
         "fetch_fundamentals: %s  pe=%.2f  pb=%.2f  mcap=%.0f  roe=%.4f  de=%.2f  rev_g=%.4f",

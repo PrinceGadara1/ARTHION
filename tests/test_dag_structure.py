@@ -170,12 +170,22 @@ def test_nse_daily_pipeline_downstream_order() -> None:
         ("refresh_index", "score_news"),
         ("score_news", "aggregate_sentiment"),
         ("aggregate_sentiment", "generate_signals"),
-        ("generate_signals", "predict_prices"),
+        ("fetch_fii_dii", "generate_signals"),
+        ("aggregate_sentiment", "predict_prices"),
         ("aggregate_sentiment", "index_news"),
+        ("generate_signals", "analyze_all"),
         ("predict_prices", "analyze_all"),
         ("index_news", "analyze_all"),
+        ("fetch_ohlcv", "store"),
+        ("compute_indicators", "store"),
+        ("fetch_fundamentals", "store_fundamentals"),
+        ("fetch_news", "store_news"),
     }
     missing = sorted(required_edges - edges)
     assert not missing, f"Missing required nse_daily_pipeline edges: {missing}; got: {sorted(edges)}"
     assert not _is_reachable(edges, "index_news", "generate_signals")
     assert not _is_reachable(edges, "generate_signals", "index_news")
+    # Optional branches must never block core OHLCV storage or price predictions
+    assert not _is_reachable(edges, "fetch_fundamentals", "store")
+    assert not _is_reachable(edges, "fetch_news", "store")
+    assert not _is_reachable(edges, "generate_signals", "predict_prices")

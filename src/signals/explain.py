@@ -44,7 +44,9 @@ DEFAULT_PARAMS_PATH = _PROJECT_ROOT / "reports" / "signals" / "best_params.json"
 DEFAULT_OUTPUT_DIR = _PROJECT_ROOT / "reports" / "signals"
 CLASS_NAMES = {0: "SELL", 1: "HOLD", 2: "BUY"}
 CALENDAR_FEATURES = frozenset({"day_of_week", "month"})
-FLOW_SENTIMENT_FEATURES = ("fii_net_5d", "dii_net_5d", "sent_3d_mean", "n_articles_3d")
+FLOW_FEATURES = ("fii_net_5d", "dii_net_5d")
+SENTIMENT_FEATURES = ("sent_3d_mean", "n_articles_3d")
+FLOW_SENTIMENT_FEATURES = FLOW_FEATURES + SENTIMENT_FEATURES
 EXCLUDED_REASONING_THRESHOLD_PCT = 25.0
 
 _DAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
@@ -376,6 +378,30 @@ def top_drivers(
     return drivers
 
 
+def _missing_input_groups(feat_to_val: dict[str, float]) -> tuple[bool, bool]:
+    """Return ``(flows_missing, sentiment_missing)`` based on finite checks."""
+    flows_missing = any(not np.isfinite(feat_to_val[col]) for col in FLOW_FEATURES)
+    sentiment_missing = any(not np.isfinite(feat_to_val[col]) for col in SENTIMENT_FEATURES)
+    return flows_missing, sentiment_missing
+
+
+def _unavailable_footnote(
+    *,
+    flows_missing: bool,
+    sentiment_missing: bool,
+    inputs_unavailable: bool | None,
+) -> str:
+    if flows_missing and sentiment_missing:
+        return " FII/DII and news-sentiment inputs were unavailable for this date."
+    if flows_missing:
+        return " FII/DII inputs were unavailable for this date."
+    if sentiment_missing:
+        return " News-sentiment inputs were unavailable for this date."
+    if inputs_unavailable:
+        return " FII/DII or news-sentiment inputs were unavailable for this date."
+    return ""
+
+
 def explain_text(
     signal: str,
     drivers: list[dict[str, Any]],
@@ -399,6 +425,8 @@ def explain_text(
                 f"does not match displayed signal={signal!r}"
             )
 
+    flows_missing = False
+    sentiment_missing = False
     if shap_row is not None and x_row is not None:
         cls_for_ctx = predicted_class if predicted_class is not None else 0
         ctx_share, ctx_unavail = explain_context(shap_row, x_row, cls_for_ctx)
@@ -406,6 +434,11 @@ def explain_text(
             excluded_share_pct = ctx_share
         if inputs_unavailable is None:
             inputs_unavailable = ctx_unavail
+        if inputs_unavailable:
+            _, x_vals = _extract_shap_and_x(shap_row, x_row, cls_for_ctx)
+            flows_missing, sentiment_missing = _missing_input_groups(
+                dict(zip(SIGNAL_FEATURE_COLUMNS, x_vals))
+            )
 
     if not drivers:
         base = f"The model recommends {signal} with no dominant feature drivers."
@@ -427,8 +460,11 @@ def explain_text(
             f" ({float(excluded_share_pct):.0f}% of the model's reasoning rests on "
             "calendar or missing-data effects)"
         )
-    if inputs_unavailable:
-        base += " FII/DII or news-sentiment inputs were unavailable for this date."
+    base += _unavailable_footnote(
+        flows_missing=flows_missing,
+        sentiment_missing=sentiment_missing,
+        inputs_unavailable=inputs_unavailable,
+    )
     return base
 
 

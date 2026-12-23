@@ -207,16 +207,16 @@ def test_list_stocks_bulk_no_n_plus_one_and_handles_missing_data() -> None:
     assert tcs["confidence"] is None
     assert tcs["is_stale"] is True
 
-    # Symbol with no data (e.g. LTIM) appears with nulls, never fake values
-    ltim = by_sym["LTIM"]
-    assert ltim["sector"] == "IT"
-    assert ltim["close"] is None
-    assert ltim["day_change_pct"] is None
-    assert ltim["signal"] is None
-    assert ltim["confidence"] is None
-    assert ltim["risk_rating"] is None
-    assert ltim["as_of"] is None
-    assert ltim["is_stale"] is None
+    # Symbol with no data (e.g. JIOFIN) appears with nulls, never fake values
+    jiofin = by_sym["JIOFIN"]
+    assert jiofin["sector"] == "Financial Services"
+    assert jiofin["close"] is None
+    assert jiofin["day_change_pct"] is None
+    assert jiofin["signal"] is None
+    assert jiofin["confidence"] is None
+    assert jiofin["risk_rating"] is None
+    assert jiofin["as_of"] is None
+    assert jiofin["is_stale"] is None
 
 
 def test_list_stocks_staleness_flags_any_stale_component() -> None:
@@ -233,7 +233,7 @@ def test_list_stocks_staleness_flags_any_stale_component() -> None:
             # Both fresh -> is_stale False
             {"symbol": "RELIANCE", "trade_date": fresh_date, "close": 1250.0, "prev_close": 1240.0},
             # Only fresh close -> is_stale False
-            {"symbol": "WIPRO", "trade_date": fresh_date, "close": 300.0, "prev_close": 295.0},
+            {"symbol": "HCLTECH", "trade_date": fresh_date, "close": 1800.0, "prev_close": 1780.0},
             # Only stale close -> is_stale True
             {"symbol": "HDFCBANK", "trade_date": stale_date, "close": 1700.0, "prev_close": 1690.0},
         ]
@@ -264,14 +264,14 @@ def test_list_stocks_staleness_flags_any_stale_component() -> None:
     assert by_sym["RELIANCE"]["as_of"] == fresh_date.isoformat()
     assert by_sym["RELIANCE"]["is_stale"] is False
 
-    assert by_sym["WIPRO"]["is_stale"] is False
+    assert by_sym["HCLTECH"]["is_stale"] is False
     assert by_sym["HDFCBANK"]["is_stale"] is True
     assert by_sym["SBIN"]["is_stale"] is False
     assert by_sym["ICICIBANK"]["is_stale"] is True
 
     # Both missing -> is_stale None
-    assert by_sym["LTIM"]["as_of"] is None
-    assert by_sym["LTIM"]["is_stale"] is None
+    assert by_sym["JIOFIN"]["as_of"] is None
+    assert by_sym["JIOFIN"]["is_stale"] is None
 
     # Screener shares StockListItem staleness calculation
     scr_resp = client.get(f"{API_PREFIX}/screener?min_signal=BUY")
@@ -420,17 +420,17 @@ def test_get_profile_hides_failed_analysis_and_handles_no_data_symbol() -> None:
     assert tcs_resp.json()["analysis"] is None
     assert tcs_resp.json()["disclaimer"] == SEBI_DISCLAIMER
 
-    # Symbol with zero data (LTIM) returns valid empty profile
-    ltim_resp = client.get(f"{API_PREFIX}/stocks/LTIM")
-    assert ltim_resp.status_code == 200
-    ltim_body = ltim_resp.json()
-    assert ltim_body["symbol"] == "LTIM"
-    assert ltim_body["sector"] == "IT"
-    assert ltim_body["ohlcv"] == []
-    assert ltim_body["fundamentals"] is None
-    assert ltim_body["technicals"] is None
-    assert ltim_body["analysis"] is None
-    assert ltim_body["disclaimer"] == SEBI_DISCLAIMER
+    # Symbol with zero data (JIOFIN) returns valid empty profile
+    jio_resp = client.get(f"{API_PREFIX}/stocks/JIOFIN")
+    assert jio_resp.status_code == 200
+    jio_body = jio_resp.json()
+    assert jio_body["symbol"] == "JIOFIN"
+    assert jio_body["sector"] == "Financial Services"
+    assert jio_body["ohlcv"] == []
+    assert jio_body["fundamentals"] is None
+    assert jio_body["technicals"] is None
+    assert jio_body["analysis"] is None
+    assert jio_body["disclaimer"] == SEBI_DISCLAIMER
 
 
 def test_get_profile_unknown_symbol_404_and_invalid_days_422() -> None:
@@ -491,8 +491,8 @@ def test_get_stock_ohlcv_mastery_drill() -> None:
     assert client.get(f"{API_PREFIX}/stocks/RELIANCE/ohlcv?days=9999").status_code == 422
     assert client.get(f"{API_PREFIX}/stocks/XYZZ/ohlcv").status_code == 404
 
-    # Empty symbol (LTIM) -> 200 with 0 bars
-    empty_resp = client.get(f"{API_PREFIX}/stocks/LTIM/ohlcv")
+    # Empty symbol (JIOFIN) -> 200 with 0 bars
+    empty_resp = client.get(f"{API_PREFIX}/stocks/JIOFIN/ohlcv")
     assert empty_resp.status_code == 200
     assert empty_resp.json()["count"] == 0
     assert empty_resp.json()["bars"] == []
@@ -814,21 +814,21 @@ def test_rank_similar_sector_bonus_and_min_overlap_skip() -> None:
             "TCS": base,
             "INFY": same_sec,
             "HDFCBANK": cross_sec,
-            "WIPRO": short_peer,
+            "HCLTECH": short_peer,
         },
         index=dates,
     )
     sector_map = {
         "TCS": "IT",
         "INFY": "IT",
-        "WIPRO": "IT",
+        "HCLTECH": "IT",
         "HDFCBANK": "Financial Services",
     }
 
     ranked = rank_similar(returns_df, sector_map, "TCS", limit=5)
     symbols = [r["symbol"] for r in ranked]
-    # WIPRO has only 110 overlapping days -> skipped without error
-    assert "WIPRO" not in symbols
+    # HCLTECH has only 110 overlapping days -> skipped without error
+    assert "HCLTECH" not in symbols
     assert symbols == ["INFY", "HDFCBANK"]
     # Raw correlation stays honest (<= 1.0) and HDFCBANK has slightly higher raw corr
     by_sym = {r["symbol"]: r for r in ranked}

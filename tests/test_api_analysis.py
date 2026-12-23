@@ -283,7 +283,7 @@ def test_generate_failure_budget_exhausted_and_exception(
     fake_store = _FakeAnalysisStore(
         signals_by_symbol={
             "TCS": _signal_df("TCS"),
-            "WIPRO": _signal_df("WIPRO"),
+            "HCLTECH": _signal_df("HCLTECH"),
         }
     )
     client = _build_client(fake_redis, fake_store, now)
@@ -308,7 +308,7 @@ def test_generate_failure_budget_exhausted_and_exception(
         raise RuntimeError("API timeout")
 
     monkeypatch.setattr("src.llm.analysis_chain.analyze_symbol", _boom)
-    r2 = client.post(f"{API_PREFIX}/analysis/generate", json={"symbol": "WIPRO"}, headers=hdr)
+    r2 = client.post(f"{API_PREFIX}/analysis/generate", json={"symbol": "HCLTECH"}, headers=hdr)
     assert r2.status_code == 202
     s2 = client.get(f"{API_PREFIX}/analysis/status/{r2.json()['task_id']}", headers=hdr).json()
     assert s2["status"] == "failed"
@@ -363,9 +363,9 @@ def test_status_unknown_id_and_generate_no_signal_return_404() -> None:
     assert unknown.status_code == 404
     assert unknown.json()["code"] == 404
 
-    no_sig = client.post(f"{API_PREFIX}/analysis/generate", json={"symbol": "LTIM"}, headers=hdr)
+    no_sig = client.post(f"{API_PREFIX}/analysis/generate", json={"symbol": "JIOFIN"}, headers=hdr)
     assert no_sig.status_code == 404
-    assert no_sig.json() == {"error": "No signal for LTIM", "code": 404}
+    assert no_sig.json() == {"error": "No signal for JIOFIN", "code": 404}
 
 
 def test_analysis_routes_require_premium() -> None:

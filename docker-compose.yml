@@ -137,8 +137,8 @@ services:
     command:
       - -c
       - |
-        mkdir -p /opt/airflow/{logs,dags,data}
-        chown -R "${AIRFLOW_UID:-50000}:0" /opt/airflow/{logs,dags,data}
+        mkdir -p /opt/airflow/{logs,dags,data,models,reports}
+        chown -R "${AIRFLOW_UID:-50000}:0" /opt/airflow/{logs,dags,data,models,reports}
         exec /entrypoint airflow version
     environment:
       <<: *airflow-common-env

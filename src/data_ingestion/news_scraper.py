@@ -17,11 +17,13 @@ from typing import Optional
 
 import feedparser
 import pytz
+import requests
 
 from config.settings import (
     RSS_FEEDS,
     NEWS_RETRY_ATTEMPTS,
     NEWS_RETRY_BASE_DELAY_SECONDS,
+    NEWS_REQUEST_TIMEOUT_SECONDS,
 )
 from src.data_ingestion.ticker_matcher import extract_tickers
 from src.utils.logger import get_logger
@@ -29,6 +31,13 @@ from src.utils.logger import get_logger
 logger = get_logger(__name__)
 
 IST = pytz.timezone("Asia/Kolkata")
+_DEFAULT_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept": "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
+}
 
 
 class NewsScraper:
@@ -64,21 +73,23 @@ class NewsScraper:
             try:
                 logger.info(f"Fetching RSS feed: {source_name} "
                             f"(attempt {attempt}/{self.retry_attempts})")
-                parsed = feedparser.parse(feed_url)
+                resp = requests.get(
+                    feed_url,
+                    headers=_DEFAULT_HEADERS,
+                    timeout=NEWS_REQUEST_TIMEOUT_SECONDS,
+                )
+                if resp.status_code == 429:
+                    raise ValueError("Rate limited (HTTP 429)")
+                if resp.status_code >= 400:
+                    raise ValueError(f"HTTP {resp.status_code}")
 
-                # feedparser doesn't raise on HTTP errors — it just hands
-                # back an empty/partial feed and sets `.bozo` (1 = parse
-                # error occurred) plus `.status` for the HTTP code. We
-                # check both explicitly rather than trusting an empty
-                # `entries` list to mean "no news today."
+                parsed = feedparser.parse(resp.content)
+
+                # feedparser doesn't raise on XML parse errors — it sets `.bozo`.
+                # Check explicitly rather than trusting an empty `entries` list
+                # to mean "no news today."
                 if parsed.bozo and not parsed.entries:
                     raise ValueError(f"Feed parse error: {parsed.get('bozo_exception')}")
-
-                status = getattr(parsed, "status", 200)
-                if status == 429:
-                    raise ValueError("Rate limited (HTTP 429)")
-                if status >= 400:
-                    raise ValueError(f"HTTP {status}")
 
                 articles = [
                     self._parse_entry(entry, source_name)

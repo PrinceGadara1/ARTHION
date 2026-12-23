@@ -67,6 +67,8 @@ from src.pipeline.extract import (
 )
 from src.pipeline.load import (
     compute_indicators_task,
+    store_fundamentals_task,
+    store_news_task,
     store_task,
     update_redis_task,
 )
@@ -211,23 +213,31 @@ def nse_daily_pipeline():
         return compute_indicators_task(ds)
 
     # ------------------------------------------------------------------
-    # T5 -- store (trigger_rule=none_failed)
-    # Reads all staged parquet/json files and upserts into TimescaleDB /
-    # MongoDB.  fundamentals.parquet is optional (see load.store_task).
-    # trigger_rule=none_failed: proceeds even when fetch_fundamentals
-    # was skipped on non-Friday days.  It WILL fail (correctly) if any
-    # upstream task genuinely fails (not just skipped).
+    # T5 -- store (core OHLCV + indicators ONLY; never blocked by optional
+    # news RSS outages or Friday fundamentals 404s)
     # ------------------------------------------------------------------
     @task(task_id="store", trigger_rule=TriggerRule.NONE_FAILED)
     def store(
         _ohlcv_path: str,
-        _fundamentals_path: str | None,   # str on Friday, None on other days
-        _news_path: str,
         _indicators_path: str,
     ) -> dict:
         ctx = get_current_context()
         ds: str = ctx["ds"]
-        return store_task(ds)
+        return store_task(ds, include_fundamentals=False, include_news=False)
+
+    @task(task_id="store_fundamentals")
+    def store_fundamentals(_fundamentals_path: str | None) -> dict:
+        ctx = get_current_context()
+        ds: str = ctx["ds"]
+        if _fundamentals_path is None:
+            return {"fundamentals": 0, "skipped": True}
+        return store_fundamentals_task(ds)
+
+    @task(task_id="store_news")
+    def store_news(_news_path: str) -> dict:
+        ctx = get_current_context()
+        ds: str = ctx["ds"]
+        return store_news_task(ds)
 
     # ------------------------------------------------------------------
     # T6 -- update_redis
@@ -250,20 +260,54 @@ def nse_daily_pipeline():
     # T4 depends on T1 (ohlcv must exist before computing indicators)
     indicators_path  = compute_indicators(ohlcv_path)
 
-    # T5 depends on all fetches + indicators; trigger_rule handles T2 skip
+    # T5 stores core market data independently of news & fundamentals
     store_counts = store(
         _ohlcv_path=ohlcv_path,
-        _fundamentals_path=fundamentals_res,
-        _news_path=news_path,
         _indicators_path=indicators_path,
     )
+    fund_store_res = store_fundamentals(fundamentals_res)
+    news_store_res = store_news(news_path)
 
     # T6 depends on T5
     redis_res = update_redis(store_counts)
 
     # ------------------------------------------------------------------
-    # T7..T13 -- Index refresh, NLP scoring/aggregation, RAG & ML/LLM
+    # T7..T14 -- Index refresh, FII/DII, EOD macro, NLP, RAG & ML/LLM
     # ------------------------------------------------------------------
+    @task(task_id="fetch_fii_dii", retries=1)
+    def fetch_fii_dii() -> dict:
+        """Fetch latest NSE provisional FII/DII flows; warn without blocking pipeline."""
+        ctx = get_current_context()
+        ds: str = ctx["ds"]
+        try:
+            from src.data_ingestion.load_fii_dii import fetch_nse_fii_dii_daily
+
+            return fetch_nse_fii_dii_daily(as_of_date=date.fromisoformat(ds))
+        except Exception as exc:
+            notify(
+                subject=f"[WARN] nse_daily_pipeline / fetch_fii_dii -- {ds}",
+                body=f"fetch_fii_dii raised {type(exc).__name__}: {exc}",
+                level="warning",
+            )
+            return {"ds": ds, "status": "warn", "error": str(exc)}
+
+    @task(task_id="load_macro_eod", retries=1)
+    def load_macro_eod() -> dict:
+        """Refresh EOD macro series (overwrites any morning partial bars); non-fatal."""
+        ctx = get_current_context()
+        ds: str = ctx["ds"]
+        try:
+            from src.data_ingestion.load_macro import load_macro
+
+            return load_macro()
+        except Exception as exc:
+            notify(
+                subject=f"[WARN] nse_daily_pipeline / load_macro_eod -- {ds}",
+                body=f"load_macro_eod raised {type(exc).__name__}: {exc}",
+                level="warning",
+            )
+            return {"ds": ds, "status": "warn", "error": str(exc)}
+
     @task(task_id="refresh_index")
     def refresh_index(_redis_res: dict) -> dict:
         from src.data_ingestion.backfill_history import refresh_index_csv
@@ -320,7 +364,7 @@ def nse_daily_pipeline():
         return {"ds": ds, "since": since_ds, "status": "ok"}
 
     @task(task_id="generate_signals", trigger_rule=TriggerRule.NONE_FAILED)
-    def generate_signals(_agg_res: dict) -> dict:
+    def generate_signals(_agg_res: dict, _fii_dii_res: dict) -> dict:
         import pandas as pd
 
         from src.database.data_store import DataStore
@@ -359,7 +403,7 @@ def nse_daily_pipeline():
         return {"ds": ds, "status": "ok"}
 
     @task(task_id="predict_prices", trigger_rule=TriggerRule.NONE_FAILED)
-    def predict_prices(_sig_res: dict) -> dict:
+    def predict_prices(_agg_res: dict) -> dict:
         from src.forecasting.predict_latest import main as predict_prices_main
 
         ctx = get_current_context()
@@ -370,7 +414,7 @@ def nse_daily_pipeline():
         return {"ds": ds, "status": "ok"}
 
     @task(task_id="analyze_all", retries=0, trigger_rule=TriggerRule.NONE_FAILED)
-    def run_analyze_all(_pred_res: dict, _idx_res: dict) -> dict:
+    def run_analyze_all(_sig_res: dict, _pred_res: dict, _idx_res: dict) -> dict:
         """Isolated LLM stage: failures notify via notify() but keep the DAG green."""
         ctx = get_current_context()
         ds: str = ctx["ds"]
@@ -394,16 +438,20 @@ def nse_daily_pipeline():
             )
         return summary
 
+    fii_dii_res = fetch_fii_dii()
+    macro_res = load_macro_eod()
     idx_refresh_res = refresh_index(redis_res)
     score_res = score_news(idx_refresh_res)
     agg_res = aggregate_sentiment(score_res)
     idx_res = index_news(agg_res)
-    sig_res = generate_signals(agg_res)
-    pred_res = predict_prices(sig_res)
-    run_analyze_all(pred_res, idx_res)
+    sig_res = generate_signals(agg_res, fii_dii_res)
+    pred_res = predict_prices(agg_res)
+    run_analyze_all(sig_res, pred_res, idx_res)
 
     # Enforce that check_trading_day gates all parallel fetches
-    trading_gate >> [ohlcv_path, fundamentals_res, news_path]
+    trading_gate >> [ohlcv_path, fundamentals_res, news_path, fii_dii_res, macro_res]
+    # Keep isolated branches referenced clearly
+    _ = (fund_store_res, news_store_res, macro_res)
 
 
 # Instantiate the DAG (required by Airflow DAG loader)

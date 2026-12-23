@@ -110,14 +110,14 @@ def test_no_route_returns_html_for_errors() -> None:
         ("GET", f"{API_PREFIX}/stocks/RELIANCE/ohlcv?interval=hourly"),
         ("GET", f"{API_PREFIX}/stocks/RELIANCE?days=9999"),
         ("GET", f"{API_PREFIX}/stocks/XYZZ/signal"),
-        ("GET", f"{API_PREFIX}/stocks/LTIM/signal"),
+        ("GET", f"{API_PREFIX}/stocks/JIOFIN/signal"),
         ("GET", f"{API_PREFIX}/stocks/XYZZ/news"),
         ("GET", f"{API_PREFIX}/stocks/TCS/news?limit=500"),
         ("GET", f"{API_PREFIX}/nifty/prediction"),
         ("GET", f"{API_PREFIX}/screener?min_signal=STRONGBUY"),
         ("GET", f"{API_PREFIX}/screener?sector=Crypto"),
         ("POST", f"{API_PREFIX}/analysis/generate", {"symbol": "XYZZ"}),
-        ("POST", f"{API_PREFIX}/analysis/generate", {"symbol": "LTIM"}),
+        ("POST", f"{API_PREFIX}/analysis/generate", {"symbol": "JIOFIN"}),
         ("GET", f"{API_PREFIX}/analysis/status/unknown-task-id"),
     ]
 

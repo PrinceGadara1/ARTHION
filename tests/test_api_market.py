@@ -179,7 +179,7 @@ def test_market_overview_top5_ordering_ties_breadth_and_schema() -> None:
             _row("TCS", today, 105.0, 100.0),         # +5.0%
             _row("HCLTECH", today, 105.0, 100.0),     # +5.0%
             _row("INFY", today, 104.0, 100.0),        # +4.0%
-            _row("WIPRO", today, 103.0, 100.0),       # +3.0%
+            _row("BEL", today, 103.0, 100.0),         # +3.0%
             _row("TECHM", today, 102.0, 100.0),       # +2.0%
             _row("RELIANCE", today, 101.0, 100.0),    # +1.0% (6th gainer, excluded from top 5)
             # Unchanged
@@ -213,7 +213,7 @@ def test_market_overview_top5_ordering_ties_breadth_and_schema() -> None:
         ("HCLTECH", 5.0),
         ("TCS", 5.0),
         ("INFY", 4.0),
-        ("WIPRO", 3.0),
+        ("BEL", 3.0),
         ("TECHM", 2.0),
     ]
 
@@ -240,14 +240,14 @@ def test_market_overview_null_day_change_excluded_from_all_calculations() -> Non
             _row("TCS", today, 110.0, 100.0),          # IT: +10%
             _row("INFY", today, 90.0, 100.0),          # IT: -10%
             # Null day_change_pct (prev_close=None) and stale date: must be excluded everywhere
-            _row("WIPRO", stale_date, 500.0, None),
+            _row("HCLTECH", stale_date, 500.0, None),
             # Null prev_close as NaN
             _row("RELIANCE", today, 1200.0, float("nan")),
             # Zero prev_close yields day_change_pct=None
             _row("ONGC", today, 200.0, 0.0),
         ]
     )
-    # Both counted IT stocks have market_cap; excluded WIPRO does NOT.
+    # Both counted IT stocks have market_cap; excluded HCLTECH does NOT.
     # Sector IT must still use market_cap weighting!
     market_caps = {
         "TCS": 300.0,
@@ -266,7 +266,7 @@ def test_market_overview_null_day_change_excluded_from_all_calculations() -> Non
     assert body["breadth"] == {"advancers": 1, "decliners": 1, "unchanged": 0}
     assert len(body["gainers"]) == 2
     assert len(body["losers"]) == 2
-    assert "WIPRO" not in {g["symbol"] for g in body["gainers"]}
+    assert "HCLTECH" not in {g["symbol"] for g in body["gainers"]}
     assert "RELIANCE" not in {g["symbol"] for g in body["gainers"]}
     assert "ONGC" not in {g["symbol"] for g in body["gainers"]}
 

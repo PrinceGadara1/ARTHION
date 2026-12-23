@@ -192,7 +192,7 @@ def _make_client(
         [
             {"symbol": "TCS", "trade_date": today_ist, "close": Decimal("4000"), "prev_close": Decimal("3950")},
             {"symbol": "INFY", "trade_date": today_ist, "close": 1900.0, "prev_close": 1880.0},
-            {"symbol": "WIPRO", "trade_date": today_ist, "close": 300.0, "prev_close": 295.0},
+            {"symbol": "HCLTECH", "trade_date": today_ist, "close": 1800.0, "prev_close": 1780.0},
             {"symbol": "TMPV", "trade_date": today_ist, "close": 800.0, "prev_close": 790.0},
         ]
     )
@@ -200,7 +200,7 @@ def _make_client(
         [
             {"symbol": "TCS", "trade_date": today_ist, "horizon_days": SIGNAL_HORIZON_DAYS, "signal": "BUY", "confidence": Decimal("0.82"), "risk_rating": "Medium"},
             {"symbol": "INFY", "trade_date": today_ist, "horizon_days": SIGNAL_HORIZON_DAYS, "signal": "BUY", "confidence": Decimal("0.91"), "risk_rating": "Low"},
-            {"symbol": "WIPRO", "trade_date": today_ist, "horizon_days": SIGNAL_HORIZON_DAYS, "signal": "BUY", "confidence": Decimal("0.95"), "risk_rating": "High"},
+            {"symbol": "HCLTECH", "trade_date": today_ist, "horizon_days": SIGNAL_HORIZON_DAYS, "signal": "BUY", "confidence": Decimal("0.95"), "risk_rating": "High"},
             {"symbol": "TMPV", "trade_date": today_ist, "horizon_days": SIGNAL_HORIZON_DAYS, "signal": "BUY", "confidence": Decimal("0.88"), "risk_rating": "Unknown"},
         ]
     )
@@ -303,7 +303,7 @@ def test_screener_min_confidence_requires_premium(monkeypatch: pytest.MonkeyPatc
         headers={"Authorization": f"Bearer {prem_tok}"},
     )
     assert prem_resp.status_code == 200
-    assert [s["symbol"] for s in prem_resp.json()["stocks"]] == ["WIPRO", "INFY"]
+    assert [s["symbol"] for s in prem_resp.json()["stocks"]] == ["HCLTECH", "INFY"]
 
 
 def test_screener_openapi_documents_unknown_risk_exclusion() -> None:
@@ -389,7 +389,7 @@ def test_screener_universe_shape_nulls_and_missing_fundamentals() -> None:
         [
             {"symbol": "TCS", "pe_ratio": Decimal("28.4"), "market_cap": Decimal("14500000000000")},
             # INFY intentionally omitted -> no fundamentals row
-            {"symbol": "WIPRO", "pe_ratio": None, "market_cap": Decimal("2800000000000")},
+            {"symbol": "HCLTECH", "pe_ratio": None, "market_cap": Decimal("2800000000000")},
         ]
     )
     sentiment_df = pd.DataFrame(
@@ -444,13 +444,13 @@ def test_screener_universe_shape_nulls_and_missing_fundamentals() -> None:
     assert by_sym["INFY"]["n_articles_7d"] is None
 
     # Symbol with no DB rows at all keeps every optional field None
-    assert by_sym["LTIM"]["close"] is None
-    assert by_sym["LTIM"]["day_change_pct"] is None
-    assert by_sym["LTIM"]["market_cap"] is None
-    assert by_sym["LTIM"]["pe_ratio"] is None
-    assert by_sym["LTIM"]["sentiment_score_7d"] is None
-    assert by_sym["LTIM"]["sentiment_trend"] is None
-    assert by_sym["LTIM"]["n_articles_7d"] is None
+    assert by_sym["JIOFIN"]["close"] is None
+    assert by_sym["JIOFIN"]["day_change_pct"] is None
+    assert by_sym["JIOFIN"]["market_cap"] is None
+    assert by_sym["JIOFIN"]["pe_ratio"] is None
+    assert by_sym["JIOFIN"]["sentiment_score_7d"] is None
+    assert by_sym["JIOFIN"]["sentiment_trend"] is None
+    assert by_sym["JIOFIN"]["n_articles_7d"] is None
 
     # Cached in Redis with 120s TTL
     ttl = fake_redis.ttl(UNIVERSE_CACHE_KEY)

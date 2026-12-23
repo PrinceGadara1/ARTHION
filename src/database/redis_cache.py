@@ -217,6 +217,33 @@ def get_many_prices(symbols: list[str]) -> dict[str, float | None]:
         return {s: None for s in symbols}
 
 
+def invalidate_api_caches(
+    *,
+    keys: tuple[str, ...] = ("market:overview", "screener:universe", "nifty:macro"),
+    prefixes: tuple[str, ...] = ("similar:", "index_daily:"),
+) -> int:
+    """
+    Delete stale API summary cache keys after EOD ingestion completes.
+    Returns number of deleted keys, or 0 if Redis is unreachable.
+    """
+    try:
+        client = get_client()
+        to_delete = list(keys)
+        for prefix in prefixes:
+            to_delete.extend(client.scan_iter(match=f"{prefix}*", count=100))
+        if not to_delete:
+            return 0
+        deleted = int(client.delete(*to_delete))
+        logger.info("invalidate_api_caches: deleted %d key(s)", deleted)
+        return deleted
+    except redis.RedisError as exc:
+        logger.warning("Failed to invalidate API caches in Redis: %s", exc)
+        return 0
+    except Exception as exc:
+        logger.warning("Unexpected error invalidating API caches: %s", exc)
+        return 0
+
+
 def check_connection() -> dict[str, Any]:
     """Check Redis connectivity and return status summary."""
     is_alive = ping()

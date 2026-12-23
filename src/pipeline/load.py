@@ -36,6 +36,7 @@ import yfinance as yf
 
 from config import settings
 from src.analytics.indicators import compute_indicators
+from src.database import redis_cache
 from src.database.data_store import DataStore
 from src.utils.logger import get_logger
 
@@ -181,7 +182,12 @@ def compute_indicators_task(ds: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def store_task(ds: str) -> dict[str, int]:
+def store_task(
+    ds: str,
+    *,
+    include_fundamentals: bool = True,
+    include_news: bool = True,
+) -> dict[str, int]:
     """
     Read staged files for `ds` and idempotently store them into TimescaleDB
     (ohlcv, optional fundamentals, technical_indicators) and MongoDB (news).
@@ -192,11 +198,18 @@ def store_task(ds: str) -> dict[str, int]:
 
     Args:
         ds: Date string in "YYYY-MM-DD" format.
+        include_fundamentals: Store fundamentals.parquet if present.
+        include_news: Store news.json into MongoDB if present.
 
     Returns:
         Dictionary of written counts per dataset.
     """
-    logger.info("store_task: starting for ds=%s", ds)
+    logger.info(
+        "store_task: starting for ds=%s (include_fundamentals=%s include_news=%s)",
+        ds,
+        include_fundamentals,
+        include_news,
+    )
 
     staging_dir = _staging_dir(ds)
     ohlcv_path = staging_dir / "ohlcv.parquet"
@@ -212,17 +225,19 @@ def store_task(ds: str) -> dict[str, int]:
     indicators_df = pd.read_parquet(indicators_path)
 
     news_articles: list[dict[str, Any]] | None = None
-    if news_path.exists():
-        with open(news_path, encoding="utf-8") as fh:
-            news_articles = json.load(fh)
-    else:
-        logger.warning("store_task: %s absent — skipping Mongo news load", news_path)
+    if include_news:
+        if news_path.exists():
+            with open(news_path, encoding="utf-8") as fh:
+                news_articles = json.load(fh)
+        else:
+            logger.warning("store_task: %s absent — skipping Mongo news load", news_path)
 
     fundamentals_df: pd.DataFrame | None = None
-    if fundamentals_path.exists():
-        fundamentals_df = pd.read_parquet(fundamentals_path)
-    else:
-        logger.info("store_task: %s absent — skipping fundamentals", fundamentals_path)
+    if include_fundamentals:
+        if fundamentals_path.exists():
+            fundamentals_df = pd.read_parquet(fundamentals_path)
+        else:
+            logger.info("store_task: %s absent — skipping fundamentals", fundamentals_path)
 
     with DataStore() as store:
         ohlcv_count = store.upsert_ohlcv(ohlcv_df)
@@ -244,6 +259,33 @@ def store_task(ds: str) -> dict[str, int]:
     }
     logger.info("store_task: completed for ds=%s -> %s", ds, counts)
     return counts
+
+
+def store_fundamentals_task(ds: str) -> dict[str, int]:
+    """Idempotently upsert staged fundamentals.parquet for `ds` if present."""
+    fundamentals_path = _staging_dir(ds) / "fundamentals.parquet"
+    if not fundamentals_path.exists():
+        logger.info("store_fundamentals_task: %s absent — skipping", fundamentals_path)
+        return {"fundamentals": 0}
+    fund_df = pd.read_parquet(fundamentals_path)
+    with DataStore() as store:
+        count = store.upsert_fundamentals(fund_df)
+    logger.info("store_fundamentals_task: ds=%s upserted=%d", ds, count)
+    return {"fundamentals": count}
+
+
+def store_news_task(ds: str) -> dict[str, int]:
+    """Idempotently upsert staged news.json for `ds` into MongoDB if present."""
+    news_path = _staging_dir(ds) / "news.json"
+    if not news_path.exists():
+        logger.warning("store_news_task: %s absent — skipping", news_path)
+        return {"news": 0}
+    with open(news_path, encoding="utf-8") as fh:
+        articles = json.load(fh)
+    with DataStore() as store:
+        count = store.insert_news(articles)
+    logger.info("store_news_task: ds=%s inserted=%d", ds, count)
+    return {"news": count}
 
 
 # ---------------------------------------------------------------------------
@@ -332,10 +374,12 @@ def update_redis_task(ds: str) -> dict[str, Any]:
                     "update_redis_task: failed to cache index:NIFTY50 in Redis (is Redis running?)"
                 )
 
+    invalidated = redis_cache.invalidate_api_caches()
     summary = {
         "prices_cached": prices_cached,
         "nifty50_cached": nifty_close,
         "ttl": eod_ttl,
+        "invalidated_api_keys": invalidated,
     }
     logger.info("update_redis_task: completed for ds=%s -> %s", ds, summary)
     return summary

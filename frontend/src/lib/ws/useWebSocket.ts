@@ -318,14 +318,6 @@ export function createWsController(options: WsControllerOptions): WsController {
   };
 }
 
-function deriveWsUrlFromLocation(): string {
-  if (typeof window === "undefined") {
-    return "";
-  }
-  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  return `${protocol}//${window.location.host}/ws/prices`;
-}
-
 /**
  * Custom WebSocket hook for `/ws/prices` using single-use ticket authentication,
  * ping/pong keepalive, exponential jittered backoff, and StrictMode-safe cleanup.
@@ -349,14 +341,13 @@ export function useWebSocket({
     symbolsRef.current = symbols;
   }, [symbols]);
 
-  const configuredWsUrl = (url ?? process.env.NEXT_PUBLIC_WS_URL ?? "").trim();
+  const wsUrl = url ?? process.env.NEXT_PUBLIC_WS_URL ?? "";
   const symbolsKey = symbols.join(",");
 
   useEffect(() => {
     if (!enabled) {
       return;
     }
-    const wsUrl = configuredWsUrl || deriveWsUrlFromLocation();
     const controller = createWsController({
       url: wsUrl,
       getSymbols: () => symbolsRef.current,
@@ -370,7 +361,7 @@ export function useWebSocket({
       controllerRef.current = null;
       controller.stop();
     };
-  }, [enabled, configuredWsUrl]);
+  }, [enabled, wsUrl]);
 
   useEffect(() => {
     if (enabled) {

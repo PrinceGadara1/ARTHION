@@ -587,58 +587,6 @@ GROUP_ALIASES: dict[str, list[str]] = {
 }
 
 # ---------------------------------------------------------------------------
-# Runtime Environment & Production Safety
-# ---------------------------------------------------------------------------
-ENVIRONMENT = os.getenv("ENVIRONMENT", "development").strip().lower()
-DOMAIN = os.getenv("DOMAIN", "").strip()
-INTERNAL_API_KEY = os.getenv("INTERNAL_API_KEY", "").strip()
-INTERNAL_API_KEY_MIN_LENGTH = 32
-
-
-def is_production() -> bool:
-    """Return True when running in production mode."""
-    return ENVIRONMENT in ("production", "prod")
-
-
-_WEAK_SECRET_VALUES: frozenset[str] = frozenset({
-    "changeme",
-    "change_me",
-    "default",
-    "password",
-    "secret",
-    "admin",
-    "airflow",
-    "stockx-airflow-jwt-secret",
-    "arthion-airflow-jwt-secret",
-})
-
-
-def _is_weak_secret(value: str) -> bool:
-    """Return True if a secret is empty, a known default, or a placeholder."""
-    cleaned = value.strip().lower()
-    if not cleaned:
-        return True
-    if cleaned in _WEAK_SECRET_VALUES:
-        return True
-    return "changeme" in cleaned or "change_me" in cleaned
-
-
-def _origins_from_domain(domain: str) -> list[str]:
-    """Derive allowed HTTP(S) origin(s) from Caddy's ``DOMAIN`` setting."""
-    cleaned = domain.strip().rstrip("/")
-    if not cleaned:
-        return []
-    if cleaned.startswith(":"):
-        port = cleaned[1:]
-        if port == "80":
-            return ["http://localhost", "http://127.0.0.1"]
-        return [f"http://localhost:{port}", f"http://127.0.0.1:{port}"]
-    if cleaned.startswith(("http://", "https://")):
-        return [cleaned]
-    return [f"https://{cleaned}"]
-
-
-# ---------------------------------------------------------------------------
 # Step 3.1 — FastAPI Serving Layer
 # ---------------------------------------------------------------------------
 API_PREFIX = os.getenv("API_PREFIX", "/api/v1")
@@ -648,22 +596,12 @@ AUTH_REGISTER_RATE_LIMIT_PER_MIN = int(os.getenv("AUTH_REGISTER_RATE_LIMIT_PER_M
 _DEFAULT_API_CORS_ORIGINS = (
     "http://localhost,http://localhost:3000,http://localhost:5173,http://localhost:8000"
 )
-_raw_api_cors_origins = os.getenv("API_CORS_ORIGINS", "").strip()
-_domain_origins = _origins_from_domain(DOMAIN)
-if _raw_api_cors_origins:
-    API_CORS_ORIGINS: list[str] = [
-        origin.strip()
-        for origin in _raw_api_cors_origins.split(",")
-        if origin.strip()
-    ]
-elif _domain_origins:
-    API_CORS_ORIGINS = list(_domain_origins)
-else:
-    API_CORS_ORIGINS = [
-        origin.strip()
-        for origin in _DEFAULT_API_CORS_ORIGINS.split(",")
-        if origin.strip()
-    ]
+_raw_api_cors_origins = os.getenv("API_CORS_ORIGINS", _DEFAULT_API_CORS_ORIGINS)
+API_CORS_ORIGINS: list[str] = [
+    origin.strip()
+    for origin in _raw_api_cors_origins.split(",")
+    if origin.strip()
+]
 API_STALE_DAYS = int(os.getenv("API_STALE_DAYS", "5"))
 MARKET_OVERVIEW_CACHE_TTL = int(os.getenv("MARKET_OVERVIEW_CACHE_TTL", "30"))
 INDEX_DAILY_CACHE_TTL = int(os.getenv("INDEX_DAILY_CACHE_TTL", "300"))
@@ -715,47 +653,6 @@ def require_jwt_secret() -> str:
             f"JWT_SECRET must be set and at least {JWT_MIN_SECRET_LENGTH} characters long"
         )
     return JWT_SECRET
-
-
-def require_production_secrets() -> None:
-    """
-    Fail fast in production if any critical secret is missing, default,
-    placeholder (``changeme`` / ``CHANGE_ME``), or too short.
-    No-op outside production. Never includes secret values in errors.
-    """
-    if not is_production():
-        return
-
-    invalid: list[str] = []
-
-    if _is_weak_secret(JWT_SECRET) or len(JWT_SECRET) < JWT_MIN_SECRET_LENGTH:
-        invalid.append(f"JWT_SECRET (min {JWT_MIN_SECRET_LENGTH} chars, non-default)")
-
-    if _is_weak_secret(INTERNAL_API_KEY) or len(INTERNAL_API_KEY) < INTERNAL_API_KEY_MIN_LENGTH:
-        invalid.append(f"INTERNAL_API_KEY (min {INTERNAL_API_KEY_MIN_LENGTH} chars, non-default)")
-
-    for name, value in (
-        ("POSTGRES_PASSWORD", POSTGRES_PASSWORD),
-        ("MONGO_PASSWORD", MONGO_PASSWORD),
-        ("REDIS_PASSWORD", REDIS_PASSWORD),
-    ):
-        if _is_weak_secret(value):
-            invalid.append(name)
-
-    for env_name in (
-        "AIRFLOW_DB_PASSWORD",
-        "AIRFLOW__API_AUTH__JWT_SECRET",
-        "_AIRFLOW_WWW_USER_PASSWORD",
-    ):
-        raw = os.getenv(env_name)
-        if raw is not None and _is_weak_secret(raw):
-            invalid.append(env_name)
-
-    if invalid:
-        raise ValueError(
-            "Refusing to start in production with missing, default, or placeholder secrets: "
-            + ", ".join(invalid)
-        )
 
 
 # ---------------------------------------------------------------------------

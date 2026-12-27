@@ -75,7 +75,6 @@ def _normalize_service_health(name: str, payload: Any) -> ServiceHealth:
 async def _lifespan(application: FastAPI) -> AsyncIterator[None]:
     """Validate required secrets, start/stop PriceHub, and dispose PostgreSQL pool."""
     settings.require_jwt_secret()
-    settings.require_production_secrets()
     hub: PriceHub = application.state.hub
     await hub.start()
     try:

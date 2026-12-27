@@ -8,13 +8,7 @@ const serverEnvSchema = z.object({
     .transform((url) => url.replace(/\/+$/, "")),
 });
 
-let cachedEnv: z.infer<typeof serverEnvSchema> | null = null;
-
 function loadServerEnv() {
-  if (cachedEnv) {
-    return cachedEnv;
-  }
-
   const parsed = serverEnvSchema.safeParse({
     API_BASE_URL: process.env.API_BASE_URL,
   });
@@ -28,16 +22,7 @@ function loadServerEnv() {
     );
   }
 
-  cachedEnv = parsed.data;
-  return cachedEnv;
+  return parsed.data;
 }
 
-/**
- * Validated lazily on first property access so `next build` does not require
- * runtime-only server variables such as `API_BASE_URL`.
- */
-export const env = {
-  get API_BASE_URL(): string {
-    return loadServerEnv().API_BASE_URL;
-  },
-};
+export const env = loadServerEnv();

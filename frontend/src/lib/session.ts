@@ -45,37 +45,14 @@ export async function refreshTokens(
   }
 
   try {
-    const timeoutSignal = AbortSignal.timeout(REFRESH_TIMEOUT_MS);
-    const reqHeaders: Record<string, string> = {
-      Accept: "application/json",
-      "Content-Type": "application/json",
-    };
-    const internalKey = process.env.INTERNAL_API_KEY?.trim();
-    if (internalKey) {
-      reqHeaders["X-Internal-API-Key"] = internalKey;
-      try {
-        const { headers } = await import("next/headers");
-        const headerStore = await headers();
-        const forwardedFor = headerStore.get("x-forwarded-for");
-        const visitorIp = forwardedFor
-          ? forwardedFor
-              .split(",")
-              .map((entry) => entry.trim())
-              .filter(Boolean)
-              .at(-1)
-          : headerStore.get("x-real-ip")?.trim();
-        if (visitorIp) {
-          reqHeaders["X-Client-IP"] = visitorIp;
-        }
-      } catch {
-        // Outside a Next.js request context.
-      }
-    }
     const response = await fetch(`${baseUrl}/auth/refresh`, {
       method: "POST",
       cache: "no-store",
-      signal: timeoutSignal,
-      headers: reqHeaders,
+      signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
       body: JSON.stringify({ refresh_token: refreshToken }),
     });
 

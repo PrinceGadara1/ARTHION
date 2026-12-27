@@ -38,49 +38,6 @@ function buildUrl(path: string): string {
   return `${env.API_BASE_URL}${normalizedPath}`;
 }
 
-function extractVisitorIp(headerStore: { get(name: string): string | null }): string | null {
-  const forwardedFor = headerStore.get("x-forwarded-for");
-  if (forwardedFor) {
-    // Caddy overwrites/appends the direct peer IP; use the rightmost entry so
-    // a client-supplied leading address cannot spoof the rate-limit bucket.
-    const parts = forwardedFor
-      .split(",")
-      .map((entry) => entry.trim())
-      .filter(Boolean);
-    const last = parts[parts.length - 1];
-    if (last) {
-      return last;
-    }
-  }
-  const realIp = headerStore.get("x-real-ip")?.trim();
-  return realIp || null;
-}
-
-/**
- * Build internal forwarding headers (`X-Internal-API-Key` + `X-Client-IP`) so
- * FastAPI can attribute per-visitor rate limits only to trusted Next.js server calls.
- */
-export async function getInternalProxyHeaders(): Promise<Record<string, string>> {
-  const internalKey = process.env.INTERNAL_API_KEY?.trim();
-  if (!internalKey) {
-    return {};
-  }
-  const result: Record<string, string> = {
-    "X-Internal-API-Key": internalKey,
-  };
-  try {
-    const { headers } = await import("next/headers");
-    const headerStore = await headers();
-    const visitorIp = extractVisitorIp(headerStore);
-    if (visitorIp) {
-      result["X-Client-IP"] = visitorIp;
-    }
-  } catch {
-    // Outside a Next.js request context (e.g. unit tests or static generation).
-  }
-  return result;
-}
-
 export interface ApiFetchOptions extends RequestInit {
   /**
    * Optional Next.js Data Cache revalidation window in seconds.
@@ -114,15 +71,6 @@ export async function apiFetch<T>(
   const signal = callerSignal
     ? AbortSignal.any([callerSignal, timeoutSignal])
     : timeoutSignal;
-
-  if (process.env.INTERNAL_API_KEY?.trim()) {
-    const proxyHeaders = await getInternalProxyHeaders();
-    for (const [name, value] of Object.entries(proxyHeaders)) {
-      if (!headers.has(name)) {
-        headers.set(name, value);
-      }
-    }
-  }
 
   const fetchInit: RequestInit =
     revalidate !== undefined

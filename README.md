@@ -2,15 +2,32 @@
 
 A local equity research app for NSE NIFTY 50 stocks. It pulls daily prices, fundamentals, macro series, FII/DII flows, and financial news, runs ML and NLP pipelines on a schedule, and serves everything through a FastAPI backend and a Next.js 16 web app.
 
-![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
-![FastAPI](https://img.shields.io/badge/FastAPI-REST_%2B_WS-009688?logo=fastapi&logoColor=white)
-![Next.js](https://img.shields.io/badge/Next.js-16-000000?logo=next.js&logoColor=white)
-![TimescaleDB](https://img.shields.io/badge/TimescaleDB-PG16-FDB515?logo=postgresql&logoColor=black)
-![Airflow](https://img.shields.io/badge/Airflow-3.2-017CEE?logo=apacheairflow&logoColor=white)
+[![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-Serving%20%2B%20WS-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![Next.js](https://img.shields.io/badge/Next.js-16%20%7C%20React%2019-000000?logo=next.js&logoColor=white)](https://nextjs.org/)
+[![TimescaleDB](https://img.shields.io/badge/TimescaleDB-PG16-FDB515?logo=postgresql&logoColor=black)](https://www.timescaledata.com/)
+[![MongoDB](https://img.shields.io/badge/MongoDB-7.0-47A248?logo=mongodb&logoColor=white)](https://www.mongodb.com/)
+[![Redis](https://img.shields.io/badge/Redis-7.4-DC382D?logo=redis&logoColor=white)](https://redis.io/)
+[![Airflow](https://img.shields.io/badge/Airflow-3.2.2-017CEE?logo=apacheairflow&logoColor=white)](https://airflow.apache.org/)
+[![Docker](https://img.shields.io/badge/Docker%20Compose-Local%20Stack-2496ED?logo=docker&logoColor=white)](./docker-compose.yml)
 
 > **Educational & local only.** This project is deliberately not deployed publicly to stay in line with SEBI rules and guidelines. It is not investment advice and uses delayed/free data (`yfinance` and public RSS feeds).
 
 <img src="docs/screenshots/markets-overview.png" alt="ARTHION Markets Overview" width="100%" />
+
+---
+
+## Table of Contents
+
+- [What it does](#what-it-does)
+- [Screenshots](#screenshots)
+- [Architecture](#architecture)
+- [Quantitative ML, NLP & RAG Evaluation](#quantitative-ml-nlp--rag-evaluation)
+- [Key engineering details](#key-engineering-details)
+- [Run locally](#run-locally)
+- [Project structure](#project-structure)
+- [Known limitations](#known-limitations)
+- [Docs](#docs)
 
 ---
 
@@ -221,8 +238,9 @@ bash scripts/stack_health.sh && bash scripts/api_smoke.sh
 python main.py data-status
 ```
 
-<details>
-<summary><b>Project layout</b></summary>
+---
+
+## Project structure
 
 ```text
 ARTHION/
@@ -239,8 +257,6 @@ ARTHION/
 ├── reports/         # Evaluation markdown/JSON outputs
 └── docs/            # Detailed notes, runbook, screenshots & charts
 ```
-
-</details>
 
 ---
 
